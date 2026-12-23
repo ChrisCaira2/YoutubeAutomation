@@ -1,121 +1,109 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { post } from "./api.js";
+import Shell, { useWings, WINGS } from "./Shell.jsx";
+import Space from "./Space.jsx";
 import { useStudio } from "./store.js";
-import { money, useNow } from "./util.js";
-import CommandCenter from "./views/CommandCenter.jsx";
-import MissionControl from "./views/MissionControl.jsx";
-import Pipeline from "./views/Pipeline.jsx";
+import { money } from "./util.js";
 import Approvals from "./views/Approvals.jsx";
-import Playbook from "./views/Playbook.jsx";
-import Health from "./views/Health.jsx";
 import JobDrawer from "./views/JobDrawer.jsx";
+import { AgentCard, Ideas, Log, missingParts, Rivals, Setup, StartButtons, useMachine, Videos } from "./views/Sheets.jsx";
 
-const COMMAND = ["command", "Command Center"];  // Game Day Brain's futuristic home screen
-const TABS = [
-  ["control", "Mission Control"],
-  ["pipeline", "Pipeline"],
-  ["approvals", "Approvals"],
-  ["playbook", "Playbook"],
-  ["health", "Health & Controls"],
+// The showrunner is the core. The other six are the clusters, in the order work flows.
+const CREW = [
+  ["research", "Research", "#58b7ff", "spiral", "Researching"],
+  ["script", "Script", "#c39bff", "burst", "Writing"],
+  ["qa", "Checks", "#ff8db0", "ring", "Checking"],
+  ["studio", "Studio", "#5ff0b4", "globe", "Building"],
+  ["packaging", "Titles", "#ffae5c", "twin", "Titling"],
+  ["publisher", "Publish", "#f2ec8a", "bar", "Exporting"],
 ];
-
-const initials = (name) => name.split(/\s+/).filter((w) => !/^(the|of|and)$/i.test(w)).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 
 export default function App() {
   const studio = useStudio();
-  const [tab, setTab] = useState(null);
+  const wings = useWings();
+  const machine = useMachine();
+  const [tab, setTab] = useState("space");
   const [openJob, setOpenJob] = useState(null);
-  const { state, connected } = studio;
-  const futuristic = state?.workspace === "slop";
-  useEffect(() => {
-    document.body.classList.toggle("theme-cc", futuristic);
-  }, [futuristic]);
+  const [agent, setAgent] = useState(null);
+  const closeAgent = useCallback(() => setAgent(null), []);
+  const goTo = useCallback((id) => { setAgent(null); setTab(id); }, []);
+  const { state, connected, events } = studio;
+  if (!state) return <div className="boot"><p>Waking the core…</p></div>;
 
-  if (!state) {
-    return (
-      <div className="boot">
-        <div className="boot-mark">AA</div>
-        <p>Connecting to the studio…</p>
-      </div>
-    );
-  }
-
-  const waiting = Object.values(state.jobs).filter(
-    (j) => j.status === "active" && (j.stage === "awaiting_approval" || (j.stage === "scripted" && state.settings.manual_script_review)),
-  ).length;
+  const jobs = Object.values(state.jobs);
+  const waiting = jobs.filter((j) => j.status === "active" && (j.stage === "awaiting_approval" || (j.stage === "scripted" && state.settings.manual_script_review))).length;
+  const open = waiting + jobs.filter((j) => j.status === "blocked" || (j.status === "active" && j.stage === "qa_video")).length;
   const paused = state.settings.paused;
   const h = state.health;
-  const tabs = futuristic ? [COMMAND, ...TABS] : TABS;
-  const shown = tab || tabs[0][0];
+  const live = state.mode === "live";
+  const working = CREW.filter(([id]) => state.agents[id]?.status === "working");
+  const lost = missingParts(machine);
+  const nodes = CREW.filter(([id]) => state.agents[id]).map(([id, label, color, shape, verb]) => {
+    const a = state.agents[id];
+    const count = /(\d+) of (\d+)/.exec(a.task || "");
+    const on = a.status === "working";
+    const stuck = a.status === "blocked" || a.status === "error";
+    return { id, label, color, shape, progress: a.progress, state: on ? "working" : stuck ? "alert" : a.paused || paused ? "off" : "idle",
+      note: on ? (count ? `${count[1]} of ${count[2]}` : verb) : stuck ? "Needs you" : a.paused ? "Paused" : null };
+  });
+  const dock = [["space", "Space"], ["ideas", "Ideas"], ["videos", "Videos", open - waiting], ["review", "Review", waiting], ...(state.features?.radar ? [["rivals", "Rivals"]] : []), ["log", "Log"], ["setup", "Setup"]];
 
   return (
-    <div className={`app ${futuristic ? "cc-app" : ""}`}>
-      <header className="top">
-        <div className="brand">
-          <div className={`brand-mark ws-${state.workspace}`}>{initials(state.channel)}</div>
-          <div>
-            <div className="brand-name">{state.channel}</div>
-            <div className="brand-sub">{futuristic ? "Command center" : `Agent Hub · ${state.workspace === "archive" ? `hosted by ${state.host}` : "AI-generated videos"}`}</div>
-          </div>
-        </div>
-        {futuristic && <HeaderClock />}
-        {state.workspaces?.length > 1 && (
-          <nav className="seg workspaces" aria-label="Studio">
-            {state.workspaces.map((w) => (
-              w.current
-                ? <span key={w.id} className="active" aria-current="page">{w.label}</span>
-                : <a key={w.id} href={w.url}>{w.label}</a>
-            ))}
-          </nav>
-        )}
-        <div className="top-stats">
-          <span className={`live ${connected ? "on" : ""}`}>
-            <i /> {connected ? "Live" : "Reconnecting"}
-          </span>
-          {state.mode === "mock" && <span className="badge mock" title="Fake providers, no spending">Mock mode</span>}
-          {state.mode === "live" && <span className="badge live-mode" title="Agents call Claude and spend real money">Live · real spending</span>}
-          <span className="top-stat">
-            <b className="mono">{money(h.spent_today)}</b> {state.mode === "mock" ? "forecast, " : ""}of {money(h.daily_budget)} today
-          </span>
-          <button className={`btn ${paused ? "go" : "stop"}`} onClick={() => post(`/api/control/${paused ? "resume" : "pause"}`)}>
-            {paused ? "Resume studio" : "Pause studio"}
-          </button>
-        </div>
-      </header>
-
-      <nav className="tabs" aria-label="Views">
-        {tabs.map(([id, label]) => (
-          <button key={id} className={shown === id ? "active" : ""} onClick={() => setTab(id)}>
-            {label}
-            {id === "approvals" && waiting > 0 && <span className="count">{waiting}</span>}
-          </button>
-        ))}
-      </nav>
-
-      <div className="stage">
-        {paused && <div className="banner">The studio is paused. Agents finish their current step and then wait.</div>}
-
-        <main>
-          {shown === "command" && <CommandCenter studio={studio} openJob={setOpenJob} goTo={setTab} />}
-          {shown === "control" && <MissionControl studio={studio} openJob={setOpenJob} goTo={setTab} />}
-          {shown === "pipeline" && <Pipeline state={state} openJob={setOpenJob} />}
-          {shown === "approvals" && <Approvals state={state} openJob={setOpenJob} />}
-          {shown === "playbook" && <Playbook />}
-          {shown === "health" && <Health state={state} />}
-        </main>
-      </div>
-
-      {openJob && <JobDrawer jobId={openJob} studio={studio} onClose={() => setOpenJob(null)} />}
-    </div>
+    <Shell workspace={state.workspace} channel={state.channel} workspaces={state.workspaces} wings={wings} dock={dock} tab={tab} onTab={goTo}
+      right={(
+        <>
+          {!connected && <span className="alarm">Reconnecting</span>}
+          <span className="money" title={live ? "Real spending today" : "Practice mode, nothing is spent"}><b>{money(h.spent_today)}</b> of {money(h.daily_budget)}{!live && ", practice"}</span>
+          <button className={`btn ${paused ? "go" : ""}`} onClick={() => post(`/api/control/${paused ? "resume" : "pause"}`)}>{paused ? "Resume" : "Pause"}</button>
+        </>
+      )}
+      scene={(
+        <>
+          <Space nodes={nodes} busy={working.length > 0 && !paused} color={WINGS[state.workspace].color} onPick={setAgent} hushed={tab !== "space" || openJob}>
+            <h1>{state.channel}</h1>
+            <p>{paused ? "Paused" : working.length ? `${working.length} working` : "Standing by"}</p>
+          </Space>
+          {tab === "space" && (
+            <div className="launch">
+              {(open > 0 || lost.length > 0) && (
+                <div className="calls">
+                  {open > 0 && <button className="call" onClick={() => goTo(waiting ? "review" : "videos")}><b>{open}</b> need{open === 1 ? "s" : ""} you</button>}
+                  {lost.length > 0 && <button className="call bad" onClick={() => goTo("setup")}>{lost.join(" and ")} missing</button>}
+                </div>
+              )}
+              {live && <Pitch workspace={state.workspace} onStarted={(j) => j?.id && setOpenJob(j.id)} />}
+            </div>
+          )}
+          {agent && tab === "space" && <AgentCard side={CREW.findIndex(([id]) => id === agent) % 6 >= 1 && CREW.findIndex(([id]) => id === agent) <= 3 ? "left" : "right"} agent={state.agents[agent]} name={CREW.find(([id]) => id === agent)[1]} color={CREW.find(([id]) => id === agent)[2]} onClose={closeAgent} openJob={setOpenJob} />}
+          {openJob && <JobDrawer jobId={openJob} studio={studio} onClose={() => setOpenJob(null)} />}
+        </>
+      )}>
+      {tab === "ideas" && <Ideas state={state} onStarted={(j) => { goTo("space"); setOpenJob(j.id); }} />}
+      {tab === "videos" && <Videos state={state} openJob={setOpenJob} goTo={goTo} />}
+      {tab === "review" && <Approvals state={state} openJob={setOpenJob} />}
+      {tab === "rivals" && <Rivals />}
+      {tab === "log" && <Log events={events} openJob={setOpenJob} />}
+      {tab === "setup" && <Setup state={state} machine={machine} />}
+    </Shell>
   );
 }
 
-function HeaderClock() {
-  const now = new Date(useNow());
+const PROMPTS = { whatif: "What if…", slop: "Why do fans…", archive: "The game where…" };
+
+// Pitch a video in one line. The buttons that spend money appear only once there's an idea, with the price on them.
+function Pitch({ workspace, onStarted }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const start = (format) => {
+    setBusy(true);
+    post("/api/ideas", { title: text.trim(), notes: "", format }).then((j) => { setText(""); setError(null); onStarted(j); }).catch((e) => setError(e.message)).finally(() => setBusy(false));
+  };
   return (
-    <div className="cc-clock" aria-label="Current time">
-      <span>{now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</span>
-      <b className="mono">{now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</b>
-    </div>
+    <form className="pitch" onSubmit={(e) => e.preventDefault()}>
+      <input value={text} aria-label="Pitch a video" placeholder={PROMPTS[workspace]} maxLength={120} onChange={(e) => setText(e.target.value)} />
+      {text.trim() && <StartButtons live busy={busy} onStart={start} />}
+      {error && <p className="error">{error}</p>}
+    </form>
   );
 }

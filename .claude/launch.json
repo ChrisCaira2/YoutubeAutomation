@@ -3,9 +3,24 @@
   "configurations": [
     {
       "name": "agent-hub",
-      "runtimeExecutable": "./run.sh",
-      "runtimeArgs": [],
+      "url": "http://localhost:8000",
       "port": 8000
+    },
+    {
+      "name": "comfyui",
+      "runtimeExecutable": ".venv-comfy/bin/python",
+      "runtimeArgs": [
+        "ComfyUI/main.py",
+        "--port",
+        "8188",
+        "--disable-auto-launch",
+        "--offline",
+        "--extra-model-paths-config",
+        "comfyui-models.yaml",
+        "--output-directory",
+        "media/comfyui"
+      ],
+      "port": 8188
     }
   ]
 }

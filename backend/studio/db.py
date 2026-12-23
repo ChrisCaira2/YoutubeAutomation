@@ -62,16 +62,28 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
+def refuse_lost_database(path) -> None:
+    """A write-ahead file with no database beside it means the database was lost, not that this is a first start.
+    Opening it now would make an empty one and wipe that file, which may be needed to get the data back."""
+    path, wal = Path(path), Path(f"{path}-wal")
+    if not path.exists() and wal.exists() and wal.stat().st_size:
+        raise RuntimeError(f"{path} is missing but {wal.name} is still here, so the database was lost. Restore it from a backup (Time Machine) before starting. "
+                           f"To start empty instead, move {wal.name} and {path.name}-shm somewhere safe first.")
+
+
 class DB:
     def __init__(self, path: str):
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
+            refuse_lost_database(path)
         self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.lock = threading.Lock()
         self.conn.executescript(SCHEMA)
+        if "scores" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(topics)")}:  # added 2026-12-22
+            self.conn.execute("ALTER TABLE topics ADD COLUMN scores TEXT")
 
     def all(self, sql: str, args: tuple = ()) -> list[dict]:
         with self.lock:

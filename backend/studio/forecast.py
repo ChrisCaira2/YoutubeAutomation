@@ -5,9 +5,10 @@ assumptions here whenever a real run measures something new.
 """
 from types import SimpleNamespace
 
+from .config import RECIPE, VISUAL_STYLE, WORKSPACE
 from .llm import MODEL_FAST, MODEL_RESEARCH, MODEL_STRONG, usage_cost
 
-AS_OF = "2026-11-03"
+AS_OF = "2026-12-22"
 
 # How much to trust a number.
 BASED_ON_RUN = "Real run, repriced"  # tokens measured in a real run, priced for the current model
@@ -61,6 +62,16 @@ def _rough(low: float, expected: float, high: float, fmt: str) -> dict:
     return {"low": low * scale, "expected": expected * scale, "high": high * scale}
 
 
+def _design(fmt: str) -> dict:
+    """Slides take a layout and its data each; picture-led looks only a scene each, so they cost much less."""
+    if VISUAL_STYLE in ("sketch", "cinematic"):
+        return _rough(0.10, 0.20, 0.45, fmt)
+    return _rough(0.35, 0.55, 0.95, fmt)
+
+
+DESIGN_NOTE = ("Claude describes each picture, then this Mac draws them free. Not yet run on Opus 5.6." if VISUAL_STYLE in ("sketch", "cinematic")
+               else "Claude designs each analysis slide. Not yet run on Opus 5.6; Haiku did it for about 2 cents.")
+
 ZERO = {"low": 0.0, "expected": 0.0, "high": 0.0}
 
 
@@ -72,15 +83,15 @@ def steps(fmt: str = "long", manual_review: bool = True) -> list[dict]:
         qa_note += f" The QA agent would add about ${agent['low']:.2f}-${agent['high']:.2f}."
     rows = [
         ("brief", "Research", "research", MODEL_RESEARCH, _research(), BASED_ON_RUN, True,
-         "Deeper since 2026-11-03: five searches and six page reads. The shallower version cost $0.16 on job #7."),
+         "Five searches and six page reads, on Opus 5.6 since 2026-12-22."),
         ("script", "Script", "script", MODEL_STRONG, _script(fmt), ESTIMATE, True,
          "A longer script at low effort. A 980-word one cost $0.15 on job #7; medium effort was cut off at $0.67."),
         ("qa_script", "Script review (QA-1)", "qa", None if manual_review else MODEL_STRONG,
          ZERO if manual_review else _qa_agent(), FREE if manual_review else ESTIMATE, True, qa_note),
-        ("storyboard", "Slide design", "studio", MODEL_FAST, _rough(0.015, 0.025, 0.035, fmt), BASED_ON_RUN, True, "Haiku designs each analysis slide. The last real run, 87 chart-heavy slides, cost $0.024."),
-        ("render", "Visuals, voice, captions, video", "studio", None, ZERO, FREE, True, "Runs on your Mac with free tools."),
+        ("storyboard", "Slide design", "studio", MODEL_FAST, _design(fmt), ESTIMATE, True, DESIGN_NOTE),
+        ("render", "Visuals, voice, captions, video", "studio", None, ZERO, FREE, True, "Runs on your Mac. The voice uses about 6,500 characters of your ElevenLabs plan." if WORKSPACE == "whatif" else "Runs on your Mac with free tools."),
         ("qa_video", "Video review (QA-2)", "qa", None, ZERO, FREE, True, "Measured checks on the file, with no Claude call."),
-        ("package", "Titles, thumbnails, description", "packaging", MODEL_RESEARCH, _rough(0.02, 0.04, 0.07, fmt), ESTIMATE, True, "Sonnet writes the words at low effort. Thumbnails are drawn free. Not yet run for real."),
+        ("package", "Titles, thumbnails, description", "packaging", MODEL_RESEARCH, _rough(0.04, 0.08, 0.14, fmt), ESTIMATE, True, "Claude writes the words at low effort. Thumbnails are drawn free."),
         ("export", "Export files", "publisher", None, ZERO, FREE, False, "You upload it yourself for now."),
         ("analytics_snapshot", "Collect numbers", "publisher", None, ZERO, FREE, False, "The YouTube API has a free daily quota."),
         ("lessons", "Update the Playbook", "research", None, _rough(0.005, 0.01, 0.05, fmt), GUESS, False, "Arrives in Phase 5."),
@@ -104,7 +115,7 @@ def forecast(fmt: str = "long", manual_review: bool = True) -> dict:
         "steps": rows,
         "through_review": _total([r for r in rows if r["key"] in ("brief", "script", "qa_script")]),
         "full_video": _total(rows),
-        "excludes": "A rewrite you request costs about one more Script step. Three Shorts from a finished long-form reuse its research: about $0.10-$0.12 to write them, then each runs from Slide design on.",
+        "excludes": "A rewrite you request costs about one more Script step. {} Shorts from a finished long-form reuse its research: about $0.10-$0.15 to write them, then each runs from Slide design on.".format({2: "Two", 3: "Three"}.get(RECIPE.get("shorts_wanted", 3))),
     }
 
 

@@ -6,21 +6,24 @@ import ReviewActions, { ScriptReviewActions } from "./ReviewActions.jsx";
 import PackageView from "./PackageView.jsx";
 
 const SECTIONS = [
-  ["brief", "Brief"],
   ["script", "Script"],
-  ["media", "Photos & film"],
-  ["storyboard", "Storyboard"],
-  ["render", "Render"],
-  ["qa", "QA reports"],
-  ["package", "Packages"],
+  ["render", "Video"],
+  ["package", "Titles"],
   ["cost", "Cost"],
+];
+const MORE = [
+  ["brief", "Research"],
+  ["media", "Pictures"],
+  ["storyboard", "Scenes"],
+  ["qa", "Checks"],
   ["versions", "Versions"],
-  ["timeline", "Timeline"],
+  ["timeline", "Log"],
 ];
 
 export default function JobDrawer({ jobId, studio, onClose }) {
   const [detail, setDetail] = useState(null);
   const [section, setSection] = useState("script");
+  const [more, setMore] = useState(false);
   const live = studio.state.jobs[jobId];
 
   useEffect(() => {
@@ -54,12 +57,12 @@ export default function JobDrawer({ jobId, studio, onClose }) {
             <span className={`fmt ${job.format}`}>{fmtLabel(job.format)}</span>
             <h2>{job.title}</h2>
             <p className="muted">
-              #{job.id} · {job.series} · <b>{stageLabel}</b> · {job.status} · {money(job.cost)}
+<b>{job.status === "active" ? stageLabel : job.status}</b> · {money(job.cost)}
               {job.working && <> · <span style={{ color: agentColor(job.working) }}>{job.working} working</span></>}
             </p>
-            {job.note && <p className="note">Note: {job.note}</p>}
+            {job.note && !job.note.startsWith("Final video ready") && <p className="note">{job.note}</p>}
           </div>
-          <button className="btn ghost small" onClick={onClose} aria-label="Close">Close</button>
+          <button className="close" onClick={onClose} aria-label="Close">✕</button>
         </header>
 
         <div className="drawer-actions">
@@ -69,7 +72,7 @@ export default function JobDrawer({ jobId, studio, onClose }) {
           {job.stage === "qa_video" && job.status === "active" && studio.state.mode === "live" && latest("package") && (
             <button className="btn" onClick={() => post(`/api/jobs/${job.id}/reuse_package`, {})}>Keep the existing title and thumbnails (free)</button>
           )}
-          {["qa_video", "awaiting_approval", "scheduled"].includes(job.stage) && job.status === "active" && job.format === "long" && studio.state.mode === "live" && <MakeShorts job={job} busy={studio.state.agents.script?.status === "working"} />}
+          {["qa_video", "awaiting_approval", "scheduled"].includes(job.stage) && job.status === "active" && job.format === "long" && studio.state.mode === "live" && <MakeShorts count={studio.state.features?.shorts} job={job} busy={studio.state.agents.script?.status === "working"} />}
           {["qa_video", "awaiting_approval", "scheduled"].includes(job.stage) && job.status === "active" && studio.state.mode === "live" && <FinalRender job={job} busy={studio.state.agents.studio?.status === "working"} />}
           {(job.status === "blocked" || job.status === "failed") && (
             <button className="btn" onClick={() => post(`/api/jobs/${job.id}/retry`, {})}>Retry from {stageLabel}</button>
@@ -84,9 +87,10 @@ export default function JobDrawer({ jobId, studio, onClose }) {
         </div>
 
         <nav className="seg wrap drawer-tabs">
-          {SECTIONS.map(([id, label]) => (
+          {(more ? [...SECTIONS, ...MORE] : SECTIONS).map(([id, label]) => (
             <button key={id} className={section === id ? "active" : ""} onClick={() => setSection(id)}>{label}</button>
           ))}
+          {!more && <button onClick={() => setMore(true)}>More…</button>}
         </nav>
 
         <div className="drawer-body">
@@ -155,19 +159,19 @@ function MakePackage({ job, busy }) {
   return (
     <div>
       <button className="btn go" disabled={busy} onClick={() => post(`/api/jobs/${job.id}/make_package`, {}).catch((e) => setError(e.message))}>
-        {busy ? "Packaging is working…" : "Make title and thumbnails (about 4¢)"}
+        {busy ? "Packaging is working…" : "Make title and thumbnails (about 8¢)"}
       </button>
       {error && <p className="error">{error}</p>}
     </div>
   );
 }
 
-function MakeShorts({ job, busy }) {
+function MakeShorts({ job, busy, count = 3 }) {
   const [error, setError] = useState(null);
   return (
     <div>
       <button className="btn" disabled={busy} onClick={() => post(`/api/jobs/${job.id}/make_shorts`, {}).catch((e) => setError(e.message))}>
-        {busy ? "Script is writing…" : "Write 3 Shorts (about 11¢)"}
+        {busy ? "Script is writing…" : `Write ${count} Shorts (about 15¢)`}
       </button>
       {error && <p className="error">{error}</p>}
     </div>

@@ -4,6 +4,7 @@ import { get } from "./api.js";
 import App from "./App.jsx";
 import ClipCentral from "./views/ClipCentral.jsx";
 import "./styles.css";
+import "./hub.css";
 
 // The same build serves every wing: the studios get the full hub, the clipper (port 8002) its own command screen.
 function Root() {

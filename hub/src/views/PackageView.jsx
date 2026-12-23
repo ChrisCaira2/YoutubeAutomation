@@ -45,6 +45,12 @@ export default function PackageView({ p, job, mode }) {
           <img className="sheet" src={`${media("thumbnails-phone.png")}?v=${job.updated_at}`} alt="Each thumbnail at full size and at phone size" />
         </details>
       )}
+      {p.alternate_titles?.length > 0 && (
+        <div className="pkg-block">
+          <div className="pkg-head"><b>Two more titles to choose from</b></div>
+          {p.alternate_titles.map((t) => <div key={t} className="pkg-head"><span className="pkg-title">{t}</span><CopyButton text={t} /></div>)}
+        </div>
+      )}
       <Copyable label="Description, with chapters, sources and photo credits" text={p.description} />
       <Copyable label="Tags" text={p.tags.join(", ")} />
       <Copyable label="Pinned comment" text={p.pinned_comment} />

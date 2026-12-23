@@ -4,7 +4,7 @@ import { post } from "../api.js";
 const TARGET_LABELS = { script: "Script (rewrite)", visuals: "Visuals (re-storyboard and re-render)", package: "Package (titles and thumbnails)" };
 
 // Your script review (in place of QA-1): approve, send back to Script with notes, or reject.
-export function ScriptReviewActions({ job, onDone }) {
+export function ScriptReviewActions({ job, onDone, live }) {
   const [mode, setMode] = useState(null);
   const [text, setText] = useState("");
   const [error, setError] = useState(null);
@@ -39,6 +39,9 @@ export function ScriptReviewActions({ job, onDone }) {
         ) : (
           <button className="btn go" onClick={() => { setMode(null); setConfirming(true); }}>Approve script</button>
         )}
+        {live && <button className="btn" disabled={busy || !!job.working} title="QA checks every claim against its source and the pacing. The decision stays yours." onClick={() => act(() => post(`/api/jobs/${job.id}/check_script`, {}))}>
+          {job.working ? "Checking…" : "Check facts first (about 20¢)"}
+        </button>}
         <button className={`btn ${mode === "revise" ? "active" : ""}`} onClick={() => { setConfirming(false); setMode(mode === "revise" ? null : "revise"); }}>Request rewrite</button>
         <button className={`btn stop ${mode === "reject" ? "active" : ""}`} onClick={() => { setConfirming(false); setMode(mode === "reject" ? null : "reject"); }}>Reject</button>
       </div>

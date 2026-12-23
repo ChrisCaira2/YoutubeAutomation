@@ -1,0 +1,295 @@
+{
+  "version": 1,
+  "as_of": "2026-12-22",
+  "notes": "Seed Playbook. 'high' = checked against YouTube's own help pages; 'medium'/'low' = creator-industry blogs, treated as hypotheses until our analytics confirm or overrule them. 'our_data' is filled by the Analytics Agent.",
+  "entries": [
+    {
+      "id": "policy-inauthentic",
+      "area": "policy",
+      "rule": "Channels with too much generic, repetitive or template-based content lose monetization; 'image slideshows or scrolling text with little value' and mass-produced AI content without the creator's own perspective are named as ineligible. Distinct storylines in a shared format are fine.",
+      "source": "YouTube Help: YPP policies",
+      "url": "https://support.google.com/youtube/answer/1311392",
+      "confidence": "high",
+      "our_data": null
+    },
+    {
+      "id": "policy-clarification-2026",
+      "area": "policy",
+      "rule": "Clarified 2026-07-16 into three non-monetizable buckets: template-based mass production, distressing/manipulative content, and AI personas of real people on finance, legal or health topics. Judged across the whole channel.",
+      "source": "TechCrunch, 2026-07-20",
+      "url": "https://techcrunch.com/2026/07/20/youtube-clarifies-policies-around-ai-slop-and-upsetting-videos/",
+      "confidence": "high",
+      "our_data": null
+    },
+    {
+      "id": "policy-disclosure",
+      "area": "policy",
+      "rule": "Disclose AI content that seems realistic: a real person saying or doing something they didn't, altered real events or places, a realistic scene that didn't happen, or AI music as the main focus. Non-realistic or fully animated content, captions and AI-assisted scripts/titles/thumbnails need no disclosure.",
+      "source": "YouTube Help: altered or synthetic content",
+      "url": "https://support.google.com/youtube/answer/14328491",
+      "confidence": "high",
+      "our_data": null
+    },
+    {
+      "id": "spec-shorts",
+      "area": "shorts",
+      "rule": "Shorts are square or vertical videos up to 3 minutes. A 16:9 video stays long-form.",
+      "source": "YouTube Help: Shorts length",
+      "url": "https://support.google.com/youtube/answer/15424877",
+      "confidence": "high",
+      "our_data": null
+    },
+    {
+      "id": "spec-thumbnail",
+      "area": "packaging",
+      "rule": "Thumbnails: JPG or PNG, 16:9, minimum 640 px wide, up to 50 MB from desktop (2 MB from mobile). Export at 1280x720 or larger.",
+      "source": "YouTube Help: custom thumbnails",
+      "url": "https://support.google.com/youtube/answer/72431",
+      "confidence": "high",
+      "our_data": null
+    },
+    {
+      "id": "packaging-test-compare",
+      "area": "packaging",
+      "rule": "Test & Compare runs up to 3 titles and/or thumbnails, picks the winner by watch-time share (not clicks), desktop Studio only, not for Shorts. If any thumbnail is below 1280x720, all are downscaled to 480p. Changing title/thumbnail mid-test stops it.",
+      "source": "YouTube Help: Test & Compare",
+      "url": "https://support.google.com/youtube/answer/13861714",
+      "confidence": "high",
+      "our_data": null
+    },
+    {
+      "id": "packaging-three-angles",
+      "area": "packaging",
+      "rule": "Make three packages that differ in promise or emotion (curiosity, myth-bust, story), not three wordings of one idea.",
+      "source": "vidIQ, RouteNote (via brief)",
+      "url": null,
+      "confidence": "medium",
+      "our_data": null
+    },
+    {
+      "id": "packaging-mobile",
+      "area": "packaging",
+      "rule": "Design for a ~160 px wide mobile thumbnail: one focal subject, one emotion, 3-4 words max, high contrast.",
+      "source": "Creator blogs (via brief)",
+      "url": null,
+      "confidence": "medium",
+      "our_data": null
+    },
+    {
+      "id": "packaging-match",
+      "area": "packaging",
+      "rule": "Title, thumbnail, hook and content must make the same promise; bait-and-switch hurts satisfaction signals.",
+      "source": "AIR Media-Tech, Outlier Kit (via brief)",
+      "url": null,
+      "confidence": "medium",
+      "our_data": null
+    },
+    {
+      "id": "algo-satisfaction",
+      "area": "algorithm",
+      "rule": "Viewer satisfaction (surveys, likes, shares, returning viewers) outweighs raw watch time. Never pad length.",
+      "source": "AIR Media-Tech, SocialPilot (via brief)",
+      "url": null,
+      "confidence": "medium",
+      "our_data": null
+    },
+    {
+      "id": "algo-separate-systems",
+      "area": "algorithm",
+      "rule": "Shorts and long-form are recommended separately; a weak Short does not drag down long-form. Reported healthy mix is 25-40% Shorts by upload count.",
+      "source": "Outlier Kit (via brief)",
+      "url": null,
+      "confidence": "low",
+      "our_data": null
+    },
+    {
+      "id": "long-hook",
+      "area": "long-form",
+      "rule": "Hook 0:00-0:30 with no greeting: ~10 s proof of the title, ~10 s why it matters, ~10 s roadmap. First payoff before 0:30.",
+      "source": "Outlier Kit, TubeMilestone (via brief)",
+      "url": null,
+      "confidence": "medium",
+      "our_data": null
+    },
+    {
+      "id": "long-loops",
+      "area": "long-form",
+      "rule": "1-3 open loops per video; close small ones fast, keep one alive to the climax.",
+      "source": "Creator blogs (via brief)",
+      "url": null,
+      "confidence": "low",
+      "our_data": null
+    },
+    {
+      "id": "long-rehook",
+      "area": "long-form",
+      "rule": "Re-hook near 3:00 and open each block with a question it answers. Put a strong payoff mid-video, not only at the end.",
+      "source": "Creator blogs (via brief)",
+      "url": null,
+      "confidence": "low",
+      "our_data": null
+    },
+    {
+      "id": "long-ending",
+      "area": "long-form",
+      "rule": "End with a specific bridge to a related episode, not a generic subscribe plea.",
+      "source": "Creator blogs (via brief)",
+      "url": null,
+      "confidence": "low",
+      "our_data": null
+    },
+    {
+      "id": "shorts-swipe",
+      "area": "shorts",
+      "rule": "First metric is Viewed vs. Swiped Away; reportedly ~60-70% keeps distribution going, top performers 75-80%. Decided in the first 1-3 s.",
+      "source": "vidIQ, Outlier Kit (via brief)",
+      "url": null,
+      "confidence": "low",
+      "our_data": null
+    },
+    {
+      "id": "shorts-open",
+      "area": "shorts",
+      "rule": "Open on the payoff or the strangest frame with standalone on-screen text. No greeting, no logo.",
+      "source": "Creator blogs (via brief)",
+      "url": null,
+      "confidence": "medium",
+      "our_data": null
+    },
+    {
+      "id": "shorts-loop",
+      "area": "shorts",
+      "rule": "Visual change every 1-3 s; last line connects back to the first frame so it replays naturally.",
+      "source": "Creator blogs (via brief)",
+      "url": null,
+      "confidence": "medium",
+      "our_data": null
+    },
+    {
+      "id": "owner-natural-speech",
+      "area": "niche",
+      "rule": "Narration must sound like a person talking: connected sentences rather than clipped fragments, with pauses that vary. Years as 'nineteen sixty-two', dates as 'March second', scores as '169 to 147'. Studio rewrites numbers before the voice reads them; scripts can keep digits. A slide stays up until the voice has finished what's on it.",
+      "source": "Channel owner, 2026-11-02",
+      "url": null,
+      "confidence": "high",
+      "our_data": null
+    },
+    {
+      "id": "owner-intelligent-audience",
+      "area": "niche",
+      "rule": "Write for an intelligent audience. Never say or show arithmetic viewers can do themselves, and never put an equation on a slide ('60 home runs, 50 the year before, that's 10 more'). Offer real insight instead: why it happened, what made it possible or hard, what people missed, what it changed, what a number hides.",
+      "source": "Channel owner, 2026-11-03",
+      "url": null,
+      "confidence": "high",
+      "our_data": null
+    },
+    {
+      "id": "owner-no-repeats",
+      "area": "niche",
+      "rule": "Say each thing once. A viewer who understood it the first time must never be shown it again in slightly different words or a different format, as in a table of the batting order, then a card of the same hitters, then a slide saying who hit around whom. Every new slide and every new sentence adds something the viewer doesn't know yet; if there's nothing new, the slide stays up and the narrator moves on.",
+      "source": "Channel owner, 2026-11-04",
+      "url": null,
+      "confidence": "high",
+      "our_data": null
+    },
+    {
+      "id": "owner-whole-text",
+      "rule": "Words on screen are never cut off and never end in an ellipsis, even when the narrator goes on to say the rest. Every piece of on-screen text is a complete thought; write a shorter complete statement rather than a clipped long one.",
+      "area": "niche",
+      "source": "Channel owner, 2026-11-05",
+      "url": null,
+      "confidence": "high",
+      "our_data": null
+    },
+    {
+      "id": "whatif-timing",
+      "area": "long-form",
+      "rule": "Default timing: cold open to 0:20, rules and stakes to 0:55, immediate consequences to 2:15, escalation to 4:00, an unexpected complication to about 6:30, then the payoff. Vary the shape between videos: timeline, process of elimination, survival, counterintuitive answer, alternate history.",
+      "source": "Owner's What If handoff, 2026-12-22",
+      "url": null,
+      "confidence": "medium",
+      "our_data": null
+    },
+    {
+      "id": "whatif-rules",
+      "area": "long-form",
+      "rule": "State the one impossible change exactly, and what stays the same, in the first minute. Everything after follows from it; never add a second impossible change to rescue the story.",
+      "source": "Owner's What If handoff, 2026-12-22",
+      "url": null,
+      "confidence": "high",
+      "our_data": null
+    },
+    {
+      "id": "whatif-hook-types",
+      "area": "long-form",
+      "rule": "Rotate hook types: a consequence shown before its cause, a personal benefit that turns, a counterintuitive claim, a countdown, an open question.",
+      "source": "Owner's What If handoff, 2026-12-22",
+      "url": null,
+      "confidence": "medium",
+      "our_data": null
+    },
+    {
+      "id": "whatif-shots",
+      "area": "long-form",
+      "rule": "The shot changes about every 5 to 7 seconds. A second framing of the same picture counts as a new shot, but never use the same picture for more than three in a row.",
+      "source": "Owner's What If handoff, 2026-12-22",
+      "url": null,
+      "confidence": "medium",
+      "our_data": null
+    },
+    {
+      "id": "whatif-honesty",
+      "area": "niche",
+      "rule": "Separate evidence from speculation in the wording itself: known facts are stated, reasoned consequences are conditional (would, could, probably). Say when experts disagree.",
+      "source": "Owner's What If handoff, 2026-12-22",
+      "url": null,
+      "confidence": "high",
+      "our_data": null
+    },
+    {
+      "id": "whatif-original",
+      "area": "policy",
+      "rule": "Never rewrite or closely follow a competitor's transcript. Study the hook, escalation and payoff, then build an original premise, research and wording.",
+      "source": "Owner's What If handoff, 2026-12-22",
+      "url": null,
+      "confidence": "high",
+      "our_data": null
+    },
+    {
+      "id": "whatif-titles",
+      "area": "packaging",
+      "rule": "Titles are one clear question a stranger can picture at once, usually starting 'What if'. The video must answer the exact question asked.",
+      "source": "Owner's What If handoff, 2026-12-22",
+      "url": null,
+      "confidence": "medium",
+      "our_data": null
+    },
+    {
+      "id": "whatif-thumbnail",
+      "area": "packaging",
+      "rule": "One striking impossible image with a clear subject and strong contrast, and up to 4 words that add to the title rather than repeat it.",
+      "source": "Owner's What If handoff, 2026-12-22",
+      "url": null,
+      "confidence": "medium",
+      "our_data": null
+    },
+    {
+      "id": "whatif-shorts-length",
+      "area": "shorts",
+      "rule": "Shorts run 30 to 60 seconds, each a complete standalone scenario made for vertical, never a crop of the long video.",
+      "source": "Owner's What If handoff, 2026-12-22",
+      "url": null,
+      "confidence": "medium",
+      "our_data": null
+    },
+    {
+      "id": "whatif-ai-disclosure",
+      "area": "policy",
+      "rule": "The pictures are AI-made and plainly stylized. Never show a likeness of a real person. Mark anything realistic as altered or synthetic at upload.",
+      "source": "Owner's What If handoff, 2026-12-22",
+      "url": null,
+      "confidence": "high",
+      "our_data": null
+    }
+  ]
+}

@@ -12,4 +12,8 @@ models/
 *.log
 # finished videos are outputs, not source (and too big for GitHub)
 assets/**/*.mp4
+GTA Clips/
 .claude/settings.local.json
+# ComfyUI, installed separately from https://github.com/Comfy-Org/ComfyUI
+ComfyUI/
+.venv-comfy/

@@ -8,33 +8,25 @@ export default function Approvals({ state, openJob }) {
   const jobs = Object.values(state.jobs).filter((j) => j.status === "active").sort((a, b) => a.id - b.id);
   const scripts = state.settings.manual_script_review ? jobs.filter((j) => j.stage === "scripted") : [];
   const videos = jobs.filter((j) => j.stage === "awaiting_approval");
-  const done = state.health.manual_approvals;
-  const n = state.settings.approve_first_n;
 
   return (
     <div className="approvals-wrap">
       {state.settings.manual_script_review && (
         <div className="panel">
           <div className="panel-head">
-            <h2>Script review</h2>
-            <span className="muted">QA-1 is paused: you review scripts. Turn this off in Health & Controls to hand it back to the QA agent.</span>
+            <h2>Scripts</h2>
           </div>
-          {scripts.length === 0 && <p className="empty">No scripts waiting on you.</p>}
+          {scripts.length === 0 && <p className="empty">No scripts to read.</p>}
           <div className="approval-list">
-            {scripts.map((j) => <ScriptItem key={j.id} job={j} openJob={openJob} />)}
+            {scripts.map((j) => <ScriptItem key={j.id} job={j} openJob={openJob} live={state.mode === "live"} />)}
           </div>
         </div>
       )}
       <div className="panel">
         <div className="panel-head">
-          <h2>Video approval</h2>
-          <span className="muted">
-            {done < n
-              ? `You approve the first ${n} videos; ${n - done} manual approval${n - done === 1 ? "" : "s"} left before auto-approve.`
-              : `Auto-approve is on (${done} manual approvals done). Change it in Health & Controls.`}
-          </span>
+          <h2>Videos</h2>
         </div>
-        {videos.length === 0 && <p className="empty">No finished videos waiting on you.</p>}
+        {videos.length === 0 && <p className="empty">No videos to approve.</p>}
         <div className="approval-list">
           {videos.map((j) => <ApprovalItem key={j.id} job={j} openJob={openJob} mode={state.mode} />)}
         </div>
@@ -53,9 +45,10 @@ function useDetail(job) {
 
 const latestOf = (detail, kind) => detail?.artifacts.filter((a) => a.kind === kind).at(-1)?.data;
 
-function ScriptItem({ job, openJob }) {
+function ScriptItem({ job, openJob, live }) {
   const detail = useDetail(job);
   const script = latestOf(detail, "script");
+  const check = detail?.artifacts.filter((a) => a.kind === "qa_report" && a.data.gate === "script").at(-1)?.data;
   const brief = latestOf(detail, "brief");
   const versions = detail?.artifacts.filter((a) => a.kind === "script").length || 0;
 
@@ -74,6 +67,12 @@ function ScriptItem({ job, openJob }) {
         <button className="btn ghost small" onClick={() => openJob(job.id)}>Open full detail</button>
       </header>
       {job.note && <p><b>Latest change:</b> {job.note}</p>}
+      {check && (
+        <div className={`qa ${check.passed ? "pass" : "fail"}`}>
+          <b>{check.passed ? "The last fact check passed" : "The last fact check found problems"}</b>
+          {check.fixes?.length > 0 && <ul>{check.fixes.map((f, i) => <li key={i}>{f}</li>)}</ul>}
+        </div>
+      )}
       {script && <p><b>What this video adds:</b> {script.originality_statement}</p>}
       {script && (
         <ol className="script-read">
@@ -99,7 +98,7 @@ function ScriptItem({ job, openJob }) {
           </ol>
         </details>
       )}
-      <ScriptReviewActions job={job} />
+      <ScriptReviewActions job={job} live={live} />
     </article>
   );
 }

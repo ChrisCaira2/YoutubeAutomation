@@ -3,6 +3,7 @@ import asyncio
 import json
 
 import pytest
+from PIL import Image
 from test_live import BRIEF, live, run_until
 
 from studio import artifacts
@@ -141,7 +142,7 @@ def test_real_short_runs_from_script_review_to_final_video(tmp_path, monkeypatch
     state = sr.db.get_job(jid)
     assert (state["stage"], state["status"]) == ("qa_video", "active"), state["note"]
     assert len(client.calls) == 3  # slide design is the only Claude call after the script
-    assert client.calls[2]["model"] == "claude-haiku-5-5" and "fallbacks" not in client.calls[2]
+    assert client.calls[2]["model"] == "claude-opus-5-6"
 
     folder = tmp_path / f"job-{jid}"
     preview = assemble.probe(folder / "preview.mp4")
@@ -266,3 +267,147 @@ def test_an_approved_video_can_get_new_slides_and_keep_its_package():
     sr.db.update_job(jid, stage="awaiting_approval")
     with pytest.raises(ValueError):
         sr.redo_slides(jid)  # under review, you send it back with Request changes instead
+
+
+class _Reply:
+    def __init__(self, status=200, content=b"", body=None):
+        self.status_code, self.content, self._body = status, content, body
+
+    def json(self):
+        return self._body
+
+
+def test_an_elevenlabs_line_is_saved_like_any_other(monkeypatch, tmp_path):
+    sent = {}
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+    monkeypatch.setattr("httpx.post", lambda url, **kw: sent.update(kw) or _Reply(content=b"\x01\x02" * 24_000))
+    assert voice.speak("Nobody sleeps.", tmp_path / "a.wav", "eleven_brian") == 1.0
+    assert sent["json"]["inputs"] == [{"text": "Nobody sleeps.", "voice_id": voice.ELEVEN["eleven_brian"][0]}]
+    assert voice.join([tmp_path / "a.wav"], tmp_path / "all.wav", [0.5]) == [(0.0, 1.0)]
+
+
+def test_a_refused_line_says_why_once_and_leaves_no_file(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+    monkeypatch.setattr("httpx.post", lambda url, **kw: calls.append(1) or _Reply(401, body={"detail": {"message": "quota_exceeded"}}))
+    with pytest.raises(voice.VoiceError, match="quota_exceeded") as caught:
+        voice.speak("Nobody sleeps.", tmp_path / "a.wav", "eleven_brian")
+    assert len(calls) == 1 and "test-key" not in str(caught.value) and not list(tmp_path.iterdir())
+
+
+def test_each_narrator_names_its_real_source():
+    assert "ElevenLabs" in voice.source("eleven_brian")[0] and "Starter" in voice.source("eleven_brian")[1]
+    assert "Kokoro" in voice.source("am_michael")[0]
+    assert voice.recipe("eleven_brian") != voice.recipe("eleven_eric")
+    assert voice.recipe("am_michael") == f"am_michael|{voice.SPEED}"  # narration already recorded stays valid
+
+
+def _writing(text, box, confidence=1.0):
+    return {"text": text, "confidence": confidence, "box": box}
+
+
+def _plain_picture(path):
+    from PIL import ImageDraw
+
+    img = Image.new("RGB", (640, 360), (40, 160, 160))
+    ImageDraw.Draw(img).text((40, 40), "FURCASIS", fill=(250, 250, 250))
+    img.save(path)
+    return path
+
+
+def test_small_writing_is_painted_out_and_each_picture_is_read_once(monkeypatch, tmp_path):
+    from studio.media import writing
+
+    picture, reads = _plain_picture(tmp_path / "a.png"), []
+    monkeypatch.setattr(writing, "find", lambda ps: reads.extend(ps) or {p: [_writing("FURCASIS", [0.05, 0.1, 0.12, 0.05])] for p in ps})
+    assert writing.clean([picture], None) == {"painted": 1, "trimmed": 0, "redrawn": 0, "left": []}
+    assert max(abs(a - b) for lo_hi, b in zip(Image.open(picture).getextrema(), (40, 160, 160)) for a in lo_hi) < 12  # no letters left
+    writing.clean([picture], None)
+    assert reads == [picture]
+
+
+def test_large_writing_gets_one_redraw_and_the_better_picture_stays(monkeypatch, tmp_path):
+    from studio.media import writing
+
+    good, bad = _plain_picture(tmp_path / "good.png"), _plain_picture(tmp_path / "bad.png")
+    sign = [_writing("SPORTS", [0.2, 0.1, 0.4, 0.2])]
+    monkeypatch.setattr(writing, "find", lambda ps: {p: [] if p.name == "good-again.png" else sign for p in ps})
+    asked = []
+
+    def redraw(pictures):
+        asked.append(pictures)
+        tries = {p: p.with_name(f"{p.stem}-again.png") for p in pictures}
+        for t in tries.values():
+            Image.new("RGB", (640, 360), "navy").save(t)
+        return tries
+
+    assert writing.clean([good, bad], redraw) == {"painted": 0, "trimmed": 0, "redrawn": 1, "left": ["bad.png"]}
+    assert asked == [[good, bad]] and not list(tmp_path.glob("*-again.png"))
+    assert Image.open(good).getpixel((5, 5)) == (0, 0, 128) and Image.open(bad).getpixel((5, 5)) == (40, 160, 160)
+
+
+def test_what_if_pictures_follow_the_owners_template_and_leave_a_record(tmp_path):
+    from studio.media import sketch
+
+    prompt = sketch.cinematic_prompt("Earth viewed from orbit.", "short")
+    assert prompt.startswith("Cinematic stylized 3D science illustration, Earth viewed from orbit, tall vertical 9:16 composition, deep blue")
+    assert prompt.endswith("clear focal point, clean forms, no text or logos.")
+    (tmp_path / "pictures").mkdir()
+    sketch._record(tmp_path, {"seed": 7, "prompt": prompt, "out": "a.png"}, 576, 1024, "40.1")
+    line = json.loads((tmp_path / "pictures" / "record.jsonl").read_text())
+    assert (line["seed"], line["prompt"], line["size"], line["seconds"]) == (7, prompt, "576x1024", 40.1)
+
+
+def _fake_comfy(monkeypatch, comfy, history):
+    """ComfyUI that is already running and answers every job with `history`."""
+    sent = []
+    monkeypatch.setattr(comfy, "running", lambda: True)
+    monkeypatch.setattr(comfy.subprocess, "Popen", lambda *a, **k: pytest.fail("started a second ComfyUI"))
+
+    def post(url, json, timeout):
+        sent.append(json["prompt"])
+        return _Reply(body={"prompt_id": "j1"})
+
+    def get(url, params=None, timeout=None):
+        reply = _Reply(content=b"a picture", body={"j1": history})
+        reply.raise_for_status = lambda: None
+        return reply
+
+    monkeypatch.setattr(comfy.httpx, "post", post)
+    monkeypatch.setattr(comfy.httpx, "get", get)
+    return sent
+
+
+def test_comfyui_draws_a_job_and_saves_the_picture(monkeypatch, tmp_path):
+    from studio.media import comfy
+
+    sent = _fake_comfy(monkeypatch, comfy, {"status": {"status_str": "success"}, "outputs": {"save": {"images": [{"filename": "a.png", "subfolder": "", "type": "output"}]}}})
+    drew = []
+    assert comfy.draw([{"prompt": "a flooded city", "seed": 7, "out": str(tmp_path / "a.png")}], "short", lambda n, s: drew.append(n)) == 1
+    assert (tmp_path / "a.png").read_bytes() == b"a picture" and drew == [1] and len(list(tmp_path.iterdir())) == 1
+    graph = sent[0]
+    assert graph["prompt"]["inputs"]["text"] == "a flooded city" and graph["draw"]["inputs"]["seed"] == 7
+    assert (graph["canvas"]["inputs"]["width"], graph["canvas"]["inputs"]["height"]) == comfy.SIZE["short"]
+
+
+def test_a_comfyui_failure_gives_its_reason_and_is_not_retried(monkeypatch, tmp_path):
+    from studio.media import comfy
+
+    sent = _fake_comfy(monkeypatch, comfy, {"status": {"status_str": "error", "messages": [["execution_error", {"exception_message": "out of memory"}]]}, "outputs": {}})
+    with pytest.raises(RuntimeError, match="out of memory"):
+        comfy.draw([{"prompt": "p", "seed": 1, "out": str(tmp_path / "a.png")}], "long", lambda n, s: None)
+    assert len(sent) == 1 and not list(tmp_path.iterdir())
+
+
+def test_movie_bars_are_trimmed_but_a_night_sky_is_not(tmp_path):
+    from PIL import ImageDraw
+    from studio.media import writing
+
+    bars, sky = tmp_path / "bars.png", tmp_path / "sky.png"
+    for path, bottom in ((bars, 340), (sky, 360)):
+        img = Image.new("RGB", (640, 360), (0, 0, 0))
+        ImageDraw.Draw(img).rectangle((0, 20, 640, bottom - 1), fill=(200, 90, 40))
+        img.save(path)
+    assert writing.trim_bars(bars) and not writing.trim_bars(sky)
+    fixed = Image.open(bars)
+    assert fixed.size == (640, 360) and fixed.getpixel((320, 0))[0] > 150 and fixed.getpixel((320, 359))[0] > 150

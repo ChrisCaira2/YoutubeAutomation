@@ -95,7 +95,28 @@ def probe(url: str, platform: str | None = None) -> dict:
         "channel_url": info.get("channel_url") or info.get("uploader_url") or (page.format(info["uploader_id"]) if page and info.get("uploader_id") else url),
         "page": info.get("webpage_url") or url,
         "duration": info.get("duration"),
+        # A stream that ended recently and YouTube hasn't finished processing: parts of it come down broken (2026-11-29).
+        "processing": info.get("live_status") == "post_live",
     }
+
+
+def live_now(url: str) -> dict:
+    """Whether a channel is live, with its title and game category, from streamlink (Twitch and Kick both report the category).
+    Found before launch (2026-11-17): a streamer in Just Chatting had "GTA 6 SOON" in his title, so the title alone isn't enough."""
+    streamlink = str(BIN / "streamlink") if (BIN / "streamlink").exists() else shutil.which("streamlink")
+    out = subprocess.run([streamlink, "--json", url], capture_output=True, text=True, timeout=90).stdout
+    data = json.loads(out or "{}")
+    meta = data.get("metadata") or {}
+    return {"live": bool(data.get("streams")), "title": meta.get("title") or "", "category": meta.get("category") or "", "error": data.get("error")}
+
+
+def plays_gta(cfg: dict, info: dict) -> bool:
+    """The stream's category names GTA; the title counts only where the platform gives no category."""
+    keywords = [k.lower() for k in cfg["ingest"]["game_keywords"]]
+    if not keywords:
+        return True
+    where = info.get("category") or info.get("title") or ""
+    return any(k in where.lower() for k in keywords)
 
 
 def ingest(cfg: dict, db: DB, target: str, creator: str | None = None, log=None, start: float | None = None, length: float | None = None,
@@ -176,11 +197,18 @@ def download(cfg: dict, db: DB, source: dict, log=None) -> dict:
         opts["download_ranges"] = yt_dlp.utils.download_range_func(None, [(source["window_start"], source["window_end"])])
     log and log.info("Downloading source %s: %s%s", source["id"], source["title"],
                      f" ({clock(source['window_start'])} to {clock(source['window_end'])})" if source["window_end"] else "")
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.download([source["url"]])
-    except Exception as exc:
-        return db.set_source(source["id"], status="error", error=str(exc)[:500])
+    for attempt in range(3):  # a range download sometimes fails once with an ffmpeg error and works the next time (2026-11-29)
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.download([source["url"]])
+            break
+        except Exception as exc:
+            if attempt == 2:
+                return db.set_source(source["id"], status="error", error=str(exc)[:500])
+            log and log.warning("Download of source %s failed (%s); trying again.", source["id"], str(exc)[:200])
+            for part in out.glob("source*"):  # start clean: a half-written file would be taken as done
+                part.unlink()
+            time.sleep(10)
     path = next(p for p in out.iterdir() if p.stem == "source" and p.suffix != ".part")
     duration = ffprobe_duration(path)
     for idx, (start, length) in enumerate(pieces(duration, cfg["ingest"]["segment_seconds"])):
@@ -292,7 +320,6 @@ def record(cfg: dict, db: DB, source: dict, log=None, max_seconds: float | None 
 
 def watch(cfg: dict, db: DB, log=None, rounds: int | None = None) -> None:
     """Check each watched creator every few minutes and record any GTA stream that goes live, each in its own process."""
-    keywords = [k.lower() for k in cfg["ingest"]["game_keywords"]]
     recording: dict[int, subprocess.Popen] = {}
     n = 0
     while rounds is None or n < rounds:
@@ -301,15 +328,13 @@ def watch(cfg: dict, db: DB, log=None, rounds: int | None = None) -> None:
             if creator["id"] in recording and recording[creator["id"]].poll() is None:
                 continue
             try:
-                info = probe(creator["channel_url"])
-            except NotLive:
-                continue
+                info = live_now(creator["channel_url"])
             except Exception as exc:
                 log and log.warning("Couldn't check %s: %s", creator["name"], exc)
                 continue
-            if not info["live"] or (keywords and not any(k in info["title"].lower() for k in keywords)):
+            if not info["live"] or not plays_gta(cfg, info):
                 continue
-            log and log.info("%s is live with GTA: %s", creator["name"], info["title"])
+            log and log.info("%s is live with GTA (%s): %s", creator["name"], info["category"] or "no category", info["title"])
             recording[creator["id"]] = subprocess.Popen([sys.executable, "-m", "clipper", "ingest", creator["channel_url"]], cwd=Path(__file__).resolve().parents[1])
         if rounds is None or n < rounds:
             time.sleep(cfg["ingest"]["watch_poll_seconds"])

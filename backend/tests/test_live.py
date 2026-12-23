@@ -11,7 +11,7 @@ from studio import artifacts
 from studio.api import build, create_app
 from studio.agents.base import Outcome
 from studio.agents.live import chapter_list, clock, complete_beats, full_description, trim_tags
-from studio.llm import Claude, api_schema, usage_cost
+from studio.llm import Claude, ClaudeFailed, api_schema, usage_cost
 
 LONG_BEATS = [
     {"id": f"b{i}", "narration": "word " * 70, "on_screen_text": "Text", "visual_intent": "Scoreboard diagram",
@@ -70,13 +70,13 @@ class FakeClient:
         """The fast-model JSON repair call: returns the next queued payload."""
         self.repairs.append(params)
         data, _ = self.replies.pop(0)
-        return FakeStream(NS(model="claude-haiku-5-5", stop_reason="end_turn", usage=usage(500, 500),
+        return FakeStream(NS(model="claude-opus-5-6", stop_reason="end_turn", usage=usage(500, 500),
                              content=[NS(type="text", text=json.dumps(data))]))
 
     def _stream(self, **params):
         self.calls.append(params)
         data, searches = self.replies.pop(0)
-        msg = NS(model="claude-opus-5-5", stop_reason="end_turn", usage=usage(searches=searches),
+        msg = NS(model="claude-opus-5-6", stop_reason="end_turn", usage=usage(searches=searches),
                  content=[NS(type="text", text=json.dumps(data))])
         return FakeStream(msg)
 
@@ -127,7 +127,7 @@ def raw_dir(tmp_path, monkeypatch):
 
 
 def test_usage_cost_includes_searches():
-    cost, searches = usage_cost("claude-opus-5-5", usage(1_000_000, 100_000, searches=5))
+    cost, searches = usage_cost("claude-opus-5-6", usage(1_000_000, 100_000, searches=5))
     assert searches == 5
     assert cost == pytest.approx(4.00 + 2.00 + 0.05)
 
@@ -212,8 +212,8 @@ def test_research_call_is_bounded_and_cached():
     search, fetch = research["tools"]
     assert search["max_uses"] == 5 and fetch["max_uses"] == 6 and fetch["max_content_tokens"] == 6000
     assert all(c["cache_control"] == {"type": "ephemeral"} for c in client.calls)
-    assert research["model"] == "claude-sonnet-5-5"
-    assert client.calls[1]["model"] == "claude-opus-5-5"  # script stays on Opus
+    assert research["model"] == "claude-opus-5-6"
+    assert client.calls[1]["model"] == "claude-opus-5-6"  # script stays on Opus
     assert client.calls[1]["output_config"]["effort"] == "low" and client.calls[1]["max_tokens"] == 20000
 
 
@@ -246,7 +246,7 @@ def test_bad_format_is_saved_and_repaired_not_thrown_away(raw_dir):
     sr, client = live([(broken, 0), (BRIEF, 0), (SCRIPT, 0)], manual_review=True)
     job = sr.create_job(1, "long")
     asyncio.run(run_until(sr, lambda: sr.db.get_job(job["id"])["stage"] == "scripted"))
-    assert len(client.repairs) == 1 and client.repairs[0]["model"] == "claude-haiku-5-5"
+    assert len(client.repairs) == 1 and client.repairs[0]["model"] == "claude-opus-5-6"
     assert "title" in client.repairs[0]["messages"][0]["content"]
     assert list((raw_dir / f"job-{job['id']}" / "raw").glob("brief-*.txt"))
 
@@ -289,7 +289,7 @@ def test_cut_off_script_is_finished_not_rewritten(raw_dir):
         '{"format":"long","beats":[' + ",".join(json.dumps(b) for b in recovered) + ',{"id":"b16","narration":"Forty-six sec')
     asyncio.run(run_until(sr, lambda: sr.db.get_job(job["id"])["stage"] == "scripted"))
     call = client.calls[0]
-    assert call["model"] == "claude-opus-5-5" and call["output_config"]["effort"] == "low"
+    assert call["model"] == "claude-opus-5-6" and call["output_config"]["effort"] == "low"
     assert call["max_tokens"] == 12000 and "Don't rewrite or repeat them" in call["messages"][0]["content"]
     assert "Forty-six sec" in call["messages"][0]["content"]
     script = artifacts.latest(sr.db, job["id"], "script")
@@ -450,7 +450,7 @@ def test_package_is_made_on_request_and_reaches_your_approval(monkeypatch, tmp_p
         await run_until(sr, lambda: sr.db.get_job(jid)["stage"] == "awaiting_approval")
     asyncio.run(go())
     pkg = artifacts.latest(sr.db, jid, "package")
-    assert client.calls[2]["model"] == "claude-sonnet-5-5"
+    assert client.calls[2]["model"] == "claude-opus-5-6"
     assert [o["thumbnail_path"] for o in pkg["options"]] == ["thumbnail-a.png", "thumbnail-b.png", "thumbnail-c.png"]
     from PIL import Image
     assert Image.open(folder / "thumbnail-b.png").size == (1280, 720)  # versus with no second number still draws
@@ -549,7 +549,7 @@ def test_three_shorts_reuse_research_and_each_wait_for_your_review():
     asyncio.run(go())
     shorts = sr.db.all("SELECT * FROM jobs WHERE format = 'short' ORDER BY id")
     assert len(client.calls) == 3  # research + long script + one call for all three Shorts
-    assert client.calls[2]["model"] == "claude-opus-5-5"
+    assert client.calls[2]["model"] == "claude-opus-5-6"
     assert "web_search" not in json.dumps(client.calls[2].get("tools", []))
     assert all(s["stage"] == "scripted" and s["status"] == "active" and s["series"] == "One Moment" for s in shorts)
     assert shorts[0]["title"].endswith(": The photo") and shorts[0]["title"].startswith(sr.db.get_job(jid)["title"])
@@ -680,3 +680,37 @@ def test_research_can_be_redone_from_script_review():
     jid = sr.create_job(1, "long")["id"]
     sr.db.update_job(jid, stage="scripted", status="active")
     assert sr.redo_research(jid, "Use more sources.")["stage"] == "idea"
+
+
+def _scripted_claude(messages):
+    """A Claude whose API answers with these messages in turn; keeps a copy of each request's history."""
+    db = build(":memory:", mode="live", claude=NS()).db
+    seen, queue = [], list(messages)
+
+    def stream(**params):
+        seen.append(list(params["messages"]))
+        return FakeStream(queue.pop(0))
+
+    return Claude(db, NS(emit=lambda *a, **k: None), NS(beta=NS(messages=NS(stream=stream)))), seen
+
+
+def _message(stop, text, *before):
+    return NS(model="claude-opus-5-6", stop_reason=stop, usage=usage(), content=[*before, NS(type="text", text=text)])
+
+
+ASK = dict(agent="script", job={"id": 1}, settings={"daily_budget_usd": 5, "per_video_budget_usd": 5}, system="S", prompt="P", reserve_usd=0.01, kind="script",
+           schema={"type": "object", "properties": {"a": {"type": "integer"}}, "required": ["a"], "additionalProperties": False})
+
+
+def test_a_paused_answer_keeps_every_earlier_turn():
+    first, second = _message("pause_turn", "Searching"), _message("pause_turn", "Still searching")
+    claude, seen = _scripted_claude([first, second, _message("end_turn", '{"a": 1}', NS(type="text", text="Here it is:"))])
+    assert asyncio.run(claude.structured(**ASK)).data == {"a": 1}  # read from the last text block only
+    assert [m["content"] for m in seen[2]] == ["P", first.content, second.content]
+
+
+def test_an_answer_that_never_fits_the_format_is_saved_and_not_retried(raw_dir):
+    claude, seen = _scripted_claude([_message("schema_enforcement_failed", '{"a": ')])
+    with pytest.raises(ClaudeFailed, match="isn't retried"):
+        asyncio.run(claude.structured(**ASK))
+    assert len(seen) == 1 and len(list((raw_dir / "job-1" / "raw").glob("script-badformat-*.txt"))) == 1

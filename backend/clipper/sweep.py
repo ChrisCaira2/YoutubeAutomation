@@ -30,9 +30,10 @@ def run(cfg: dict, db: DB, log=None, trash: Path = TRASH, at: datetime | None = 
             path = Path(piece)
             if path.exists():
                 shutil.move(str(path), str(trash / f"clipper-source-{source['id']:05}-{stamp}-{path.name}"))
-        live = cfg["paths"]["media"] / "sources" / f"{source['id']:05}" / "live"
-        if live.exists():
-            shutil.move(str(live), str(trash / f"clipper-source-{source['id']:05}-{stamp}-live"))
+        for folder in ("live", "keep"):  # the recording's pieces, and the windows kept around picks after the rest was deleted
+            path = cfg["paths"]["media"] / "sources" / f"{source['id']:05}" / folder
+            if path.exists():
+                shutil.move(str(path), str(trash / f"clipper-source-{source['id']:05}-{stamp}-{folder}"))
         db.set_source(source["id"], trashed_at=now())
         moved += 1
         log and log.info("Source %s's video went to the Trash: %s", source["id"], source["title"])

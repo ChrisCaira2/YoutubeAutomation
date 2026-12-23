@@ -14,3 +14,10 @@ export async function post(path, body) {
   if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
   return data;
 }
+
+export async function del(path) {
+  const res = await fetch(path, { method: "DELETE" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+  return data;
+}

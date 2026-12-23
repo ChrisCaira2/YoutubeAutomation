@@ -15,13 +15,18 @@ from .config import MEDIA_DIR
 from .db import DB, now
 from .events import EventBus
 
-MODEL_STRONG = "claude-opus-5-5"  # scripting, QA
-MODEL_RESEARCH = "claude-sonnet-5-5"  # research: your choice on 2026-10-26, about half the cost of Opus
-MODEL_FAST = "claude-haiku-5-5"  # JSON repair and other routine formatting
+# The owner put every call on Opus 5.6 on 2026-12-22. The three names stay so one kind of work can move to a cheaper model on its own.
+MODEL_STRONG = "claude-opus-5-6"  # scripting, QA
+MODEL_RESEARCH = "claude-opus-5-6"  # research, packaging
+MODEL_FAST = "claude-opus-5-6"  # slide and picture descriptions, JSON repair
+NO_FALLBACK = ("claude-haiku",)  # models without a server-side fallback
+REPAIR_RESERVE_USD = 0.40
 
 # USD per million tokens: (input, 5-minute cache write, cache read, output).
 # Source: platform.claude.com/docs/en/about-claude/pricing, checked 2026-10-26.
 PRICES = {
+    "claude-opus-5-6": (4.00, 5.00, 0.20, 20.00),
+    "claude-sonnet-5-6": (2.00, 2.50, 0.10, 10.00),
     "claude-opus-5-5": (4.00, 5.00, 0.20, 20.00),
     "claude-haiku-5-5": (0.10, 0.125, 0.01, 0.50),
     "claude-sonnet-5-5": (2.00, 2.50, 0.10, 10.00),
@@ -105,6 +110,11 @@ def _schema_problem(schema: dict, data) -> str | None:
     return f"{where}: {errors[0].message}"
 
 
+def answer_text(response) -> str:
+    """The structured answer: the last text block, since text can also come before or between tool calls."""
+    return next((b.text for b in reversed(response.content) if b.type == "text"), "")
+
+
 def _json_from_text(text: str) -> dict:
     fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
     raw = fenced.group(1) if fenced else text[text.find("{"): text.rfind("}") + 1]
@@ -124,6 +134,8 @@ class Claude:
                 f"This step could cost up to ${reserve:.2f}; today's spend is ${spent_today:.2f} "
                 f"of the ${settings['daily_budget_usd']:.2f} daily cap. Not starting it."
             )
+        if not job["id"]:  # work that isn't for one video, like thinking up topics: only the daily cap applies
+            return
         spent_job = self.db.job_cost(job["id"])
         if spent_job + reserve > settings["per_video_budget_usd"]:
             raise BudgetExceeded(
@@ -194,7 +206,7 @@ class Claude:
                 output_config={"effort": effort, **({"format": {"type": "json_schema", "schema": api_schema(schema)}} if use_format else {})},
                 cache_control={"type": "ephemeral"},
             )
-            if model != MODEL_FAST:  # Haiku has no server-side fallback
+            if not model.startswith(NO_FALLBACK):
                 params.update(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
             if tools:
                 params["tools"] = tools
@@ -217,11 +229,17 @@ class Claude:
             tokens_out += response.usage.output_tokens
 
             if response.stop_reason == "pause_turn":
-                messages = [{"role": "user", "content": prompt}, {"role": "assistant", "content": response.content}]
+                # Append only: Claude's thinking blocks are rejected if anything before them changes or goes missing.
+                messages = [*messages, {"role": "assistant", "content": response.content}]
                 continue
             if response.stop_reason == "refusal":
                 details = getattr(response, "stop_details", None)
                 raise ClaudeFailed(f"Claude declined this task ({getattr(details, 'category', None) or 'no category'}).")
+            if response.stop_reason == "schema_enforcement_failed":
+                partial = "".join(b.text for b in response.content if b.type == "text")
+                path = self._save_raw(job, f"{kind}-badformat", partial)
+                raise ClaudeFailed(f"Claude couldn't fit its answer to the {kind} format (${total_cost:.2f} was spent). "
+                                   f"Running the step again can work; it isn't retried on its own. What it wrote is saved to {path}.")
             if response.stop_reason == "max_tokens":
                 partial = "".join(b.text for b in response.content if b.type == "text")
                 path = self._save_raw(job, f"{kind}-cutoff", partial)  # keep whatever was paid for
@@ -237,12 +255,12 @@ class Claude:
         raw_path = self._save_raw(job, kind, text)  # paid output is kept even if it fails the checks below
         problem = None
         try:
-            data = json.loads(text) if use_format else _json_from_text(text)
+            data = json.loads(answer_text(response)) if use_format else _json_from_text(text)
             problem = _schema_problem(schema, data)
         except (json.JSONDecodeError, ValueError):
             data, problem = None, "not valid JSON"
         if problem:
-            self.bus.emit(agent, "info", f"Answer didn't match the {kind} format ({problem}); fixing it with the fast model. Raw answer saved to {raw_path}.", job["id"])
+            self.bus.emit(agent, "info", f"Answer didn't match the {kind} format ({problem}); fixing it with a second call. Raw answer saved to {raw_path}.", job["id"])
             data, cost = await self._repair(agent, job, settings, text, schema, problem)
             total_cost += cost
             problem = _schema_problem(schema, data)
@@ -263,16 +281,16 @@ class Claude:
         return str(path)
 
     async def _repair(self, agent: str, job: dict, settings: dict, text: str, schema: dict, problem: str) -> tuple[dict, float]:
-        """Turn a near-miss answer into schema-shaped JSON with the fast model."""
-        self._check_budget(job, 0.05, settings)
+        """Turn a near-miss answer into schema-shaped JSON with a second, low-effort call."""
+        self._check_budget(job, REPAIR_RESERVE_USD, settings)
         params = dict(
             model=MODEL_FAST,
-            max_tokens=max(16000, len(text)),  # the repaired answer is about as long as the original
+            max_tokens=16000,  # the repaired answer is about as long as the original, which is well under this
             messages=[{"role": "user", "content": (
                 f"This answer failed a format check: {problem}.\n"
                 "Convert it into JSON that matches the schema. Keep every fact, URL and wording exactly. "
                 "If a required field is missing, fill it only from information already in the answer; invent nothing.\n\n" + text)}],
-            output_config={"format": {"type": "json_schema", "schema": api_schema(schema)}},
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": api_schema(schema)}},
         )
         try:
             async with self.client.messages.stream(**params) as stream:
@@ -280,5 +298,6 @@ class Claude:
         except anthropic.BadRequestError as exc:
             raise ClaudeFailed(f"Couldn't repair the answer: {exc}") from exc
         cost, _ = self._record(agent, job, response.model, response.usage, "JSON repair")
-        out = "".join(b.text for b in response.content if b.type == "text")
-        return json.loads(out), cost
+        if response.stop_reason != "end_turn":
+            raise ClaudeFailed(f"Couldn't repair the answer: Claude stopped early ({response.stop_reason}).")
+        return json.loads(answer_text(response)), cost

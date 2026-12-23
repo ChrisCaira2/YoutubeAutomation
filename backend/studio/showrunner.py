@@ -5,6 +5,7 @@ saves its artifact, the Showrunner moves the job's stage, and the next agent
 picks the job up from that stage.
 """
 import asyncio
+import json
 import time
 
 from . import artifacts
@@ -13,7 +14,7 @@ from .config import DEFAULT_SETTINGS
 from .db import DB, now
 from .events import EventBus
 from .llm import BudgetExceeded
-from .config import VISUAL_STYLE
+from .config import PICTURE_LED, VISUAL_STYLE
 from .media import finder
 from .pipeline import CHANGE_TARGETS, ROUTES, STAGE_LABELS, check_transition
 
@@ -324,7 +325,7 @@ class Showrunner:
         return job
 
     def redo_slides(self, job_id: int) -> dict:
-        """Rebuild a video's slides and render, after new photos or corrections. About 2 cents for Haiku. An approved video comes back for approval."""
+        """Rebuild a video's slides and render, after new photos or corrections. Claude designs the slides again, about 50 cents. An approved video comes back for approval."""
         job = self.db.get_job(job_id)
         job = self._require(job_id, "scheduled" if job and job["stage"] == "scheduled" else "qa_video")
         if self.settings()["paused"]:
@@ -336,7 +337,7 @@ class Showrunner:
 
     def _with_media_warning(self, job: dict, note: str) -> str:
         board = artifacts.latest(self.db, job["id"], "storyboard") or {"frames": []}
-        if VISUAL_STYLE in ("cartoon", "sketch") or any(f["mode"] in ("real_photo", "archive_film") for f in board["frames"]):  # drawn looks never use photos
+        if VISUAL_STYLE == "cartoon" or PICTURE_LED or any(f["mode"] in ("real_photo", "archive_film") for f in board["frames"]):  # drawn looks never use photos
             return note
         return f"{note} This video has no photos or film yet: pick some in its Photos & film tab."
 
@@ -392,7 +393,7 @@ class Showrunner:
         return self.db.all("SELECT * FROM jobs WHERE format = 'short' AND status != 'failed' AND substr(title, 1, ?) = ?", (len(start), start))
 
     def make_shorts(self, job_id: int) -> dict:
-        """Write 3 Shorts from a finished long-form. One paid call, never retried; each then waits for your script review."""
+        """Write Shorts from a finished long-form. One paid call, never retried; each then waits for your script review."""
         job = self.db.get_job(job_id)
         if not job:
             raise KeyError(f"job {job_id} not found")
@@ -475,6 +476,66 @@ class Showrunner:
             self.inflight.pop(job["id"], None)
             agent.finish()
             self.push_job(job["id"])
+
+    def check_script(self, job_id: int) -> dict:
+        """An independent fact and retention check of a script you're reviewing. One paid call; the decision stays yours."""
+        job = self._require(job_id, "scripted")
+        agent = self.agents["qa"]
+        if not hasattr(agent, "_qa_report"):
+            raise ValueError("script checks only exist in live mode")
+        if agent.status != "idle" or job_id in self.inflight:
+            raise ValueError("QA is busy; try again when it finishes")
+        if self.settings()["paused"]:
+            raise ValueError("The studio is paused")
+        agent.status = "working"  # claim before the task starts
+        self.inflight[job_id] = asyncio.create_task(self._check_script(agent, job))
+        self.bus.emit("you", "control", f"You asked QA to check the script for “{job['title']}”.", job_id)
+        return job
+
+    async def _check_script(self, agent: Agent, job: dict) -> None:
+        try:
+            outcome = await agent.run(job, ROUTES["scripted"])
+            artifacts.save(self.db, job["id"], "qa_report", outcome.artifacts["qa_report"], agent.name)
+            self.db.update_job(job["id"], note="Independent check passed. The script is still yours to approve." if outcome.passed
+                               else f"Independent check found problems: {outcome.note}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.db.update_job(job["id"], note=f"The script check failed: {exc} The script is unchanged. Not retrying automatically, since a retry costs money.")
+            self.bus.emit(agent.name, "error", f"The script check failed: {exc}", job["id"], severity="error")
+        finally:
+            self.inflight.pop(job["id"], None)
+            agent.finish()
+            self.push_job(job["id"])
+
+    def new_topics(self, radar: dict) -> None:
+        """Ask for new scored topics. One paid call, never retried. They wait in the backlog until you start one."""
+        agent = self.agents["research"]
+        if not hasattr(agent, "write_topics"):
+            raise ValueError("new topics only exist in live mode")
+        if agent.status != "idle":
+            raise ValueError("Research is busy; try again when it finishes")
+        if self.settings()["paused"]:
+            raise ValueError("The studio is paused")
+        agent.status = "working"
+        self.inflight[0] = asyncio.create_task(self._new_topics(agent, radar))
+        self.bus.emit("you", "control", "You asked Research for new topics.")
+
+    async def _new_topics(self, agent: Agent, radar: dict) -> None:
+        try:
+            found = await agent.write_topics(radar)
+            for t in found:  # numbers from 1000 up, clear of the backlog file's own
+                topic_id = max(1000, self.db.one("SELECT COALESCE(MAX(id), 0) AS n FROM topics")["n"] + 1)
+                self.db.run("INSERT INTO topics (id, series, title, year, visuals, short_spinoff, scores) VALUES (?, ?, ?, NULL, ?, 'Yes', ?)",
+                            (topic_id, t["series"], t["title"].strip(), t["visuals"], json.dumps(t["scores"])))
+            self.bus.emit(agent.name, "output", f"Added {len(found)} scored topics to the backlog.")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.bus.emit(agent.name, "error", f"New topics failed: {exc} Nothing was added. Not retrying automatically, since a retry costs money.", severity="error")
+        finally:
+            self.inflight.pop(0, None)
+            agent.finish()
 
     def approve_script(self, job_id: int, comment: str | None = None) -> dict:
         """Your manual review stands in for QA-1; recorded as a QA report written by you."""

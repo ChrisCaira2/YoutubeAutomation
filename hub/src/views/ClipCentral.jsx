@@ -1,66 +1,71 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { get, post } from "../api.js";
+import { del, get, post } from "../api.js";
 import { money, useNow } from "../util.js";
-import { Ring } from "./CommandCenter.jsx";
+import Shell, { Ring, useWings, WINGS } from "../Shell.jsx";
+import Space from "../Space.jsx";
 
-const MOMENT_LABELS = { glitch_chaos: "Glitch & chaos", chase_shootout: "Chase & shootout", reaction: "Reaction", story_reveal: "Story & reveal", other: "Other" };
+const MOMENT_LABELS = { glitch_chaos: "Glitch & chaos", clueless: "Clueless", funny: "Funny", big_play: "Crazy play", chase_shootout: "Chase & shootout",
+  reaction: "Reaction", story_reveal: "Story & reveal", informative: "Informative", other: "Other" };
 const PLATFORM = { twitch: "Twitch", youtube: "YouTube", kick: "Kick" };
 
-// GTA 6 Clip Central: the Jarvis look, cut down to what the clipper needs. One screen, five panels, no sidebar.
+// The clipper's steps are the clusters, in the order a stream moves through them. The worker's own task says which is lit.
+const CREW = [
+  ["record", "Record", "#ff7a8f", "ring", "sources"],
+  ["listen", "Listen", "#58b7ff", "bar", "transcribed"],
+  ["find", "Find", "#5ff0b4", "spiral", "found"],
+  ["judge", "Judge", "#c39bff", "globe", "kept"],
+  ["edit", "Edit", "#ffae5c", "burst", "edited"],
+  ["post", "Posted", "#f2ec8a", "twin", "posted"],
+];
+const STEPS = { listen: /Transcribing/, find: /Finding/, judge: /judging/, edit: /Editing/ };
+
+// GTA 6 Clip Central, in the same space as the studios.
 export default function ClipCentral() {
   const [state, setState] = useState(null);
   const [offline, setOffline] = useState(false);
+  const wings = useWings();
+  const [tab, setTab] = useState("space");
   const refresh = useCallback(() => get("/api/state").then((s) => { setState(s); setOffline(false); }).catch(() => setOffline(true)), []);
   useEffect(() => {
-    document.body.classList.add("theme-cc");
     refresh();
     const timer = setInterval(refresh, 3000);
     return () => clearInterval(timer);
   }, [refresh]);
   if (!state) return <div className="boot"><p>Connecting to GTA 6 Clip Central…</p></div>;
 
-  return (
-    <div className="app gc-app">
-      <header className="top">
-        <div className="brand">
-          <div className="brand-mark ws-clips">G6</div>
-          <div>
-            <div className="brand-name">{state.channel}</div>
-            <div className="brand-sub">Clip command</div>
-          </div>
-        </div>
-        <Clock />
-        <nav className="seg workspaces" aria-label="Studio">
-          {state.workspaces.map((w) => (w.current
-            ? <span key={w.id} className="active" aria-current="page">{w.label}</span>
-            : <a key={w.id} href={w.url}>{w.label}</a>))}
-        </nav>
-        <div className="top-stats">
-          {state.recordings.length > 0 && <span className="gc-rec-pill" title="Streams being recorded right now">● REC {state.recordings.length}</span>}
-          <span className={`live ${offline ? "" : "on"}`}><i /> {offline ? "Reconnecting" : "Live"}</span>
-          <span className="top-stat"><b className="mono">{money(state.spend.month)}</b> of {money(state.spend.cap)} this month</span>
-        </div>
-      </header>
 
-      <main className="gc">
-        <PipelinePanel state={state} />
-        <LivePanel state={state} onChange={setState} />
-        <MomentsPanel state={state} onChange={setState} />
-        <SystemPanel state={state} />
-        <SchedulePanel state={state} />
-      </main>
-    </div>
-  );
-}
-
-function Clock() {
-  const now = new Date(useNow());
+  const count = Object.fromEntries(state.stages.map((x) => [x.id, x.count]));
+  const doing = /Error|Stopped/.test(state.task) ? "alert" : Object.keys(STEPS).find((k) => STEPS[k].test(state.task));
+  const nodes = CREW.map(([id, label, color, shape, stage]) => ({ id, label, color, shape, progress: 0,
+    state: id === "record" && state.recordings.length ? "working" : id === doing ? "working" : "idle",
+    note: id === "record" && state.recordings.length ? `${state.recordings.length} live` : id === doing ? "Working" : count[stage] ? count[stage].toLocaleString() : null }));
+  const busy = nodes.some((n) => n.state === "working");
+  const waiting = count.waiting || 0;
+  const dock = [["space", "Space"], ["review", "Clips", waiting], ["live", "Live"], ["wins", "Wins"], ["setup", "Setup"]];
   return (
-    <div className="cc-clock" aria-label="Current time">
-      <span>{now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })}</span>
-      <b className="mono">{now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</b>
-    </div>
+    <Shell workspace="clips" channel={state.channel} workspaces={state.workspaces} wings={wings} dock={dock} tab={tab} onTab={setTab}
+      right={(
+        <>
+          {offline && <span className="alarm">Reconnecting</span>}
+          {doing === "alert" && <span className="alarm" title={state.task}>{state.task.slice(0, 60)}</span>}
+          <span className="money"><b>{money(state.spend.month)}</b> of {money(state.spend.cap)}</span>
+        </>
+      )}
+      scene={(
+        <>
+          <Space nodes={nodes} busy={busy} color={WINGS.clips.color} hushed={tab !== "space"} onPick={(id) => setTab(id === "record" ? "live" : id === "post" ? "wins" : "review")}>
+            <h1>GTA 6 Clips</h1>
+            <p>{state.recordings.length ? `Recording ${state.recordings.length}` : busy ? "Working" : "Standing by"}</p>
+          </Space>
+          {tab === "space" && waiting > 0 && <div className="launch"><div className="calls"><button className="call" onClick={() => setTab("review")}><b>{waiting}</b> need you</button></div></div>}
+        </>
+      )}>
+      {tab === "review" && <MomentsPanel state={state} onChange={setState} />}
+      {tab === "live" && <LivePanel state={state} onChange={setState} />}
+      {tab === "wins" && <WinningPanel />}
+      {tab === "setup" && <><SystemPanel state={state} /><SchedulePanel state={state} /></>}
+    </Shell>
   );
 }
 
@@ -73,22 +78,6 @@ function Panel({ area, title, extra, children }) {
   );
 }
 
-function PipelinePanel({ state }) {
-  return (
-    <Panel area="pipeline" title="Pipeline" extra={<span className="gc-task">{state.task}</span>}>
-      <ol className="gc-stages">
-        {state.stages.map((s) => (
-          <li key={s.id} className={s.milestone ? "later" : s.count ? "on" : ""}>
-            <b className="mono">{s.milestone ? "—" : s.count}</b>
-            <span>{s.label}</span>
-            {s.milestone && <small>milestone {s.milestone}</small>}
-          </li>
-        ))}
-      </ol>
-    </Panel>
-  );
-}
-
 function LivePanel({ state, onChange }) {
   const [url, setUrl] = useState("");
   const [error, setError] = useState(null);
@@ -98,16 +87,13 @@ function LivePanel({ state, onChange }) {
     setError(null);
     try { onChange(await post(path, body)); return true; } catch (e) { setError(e.message); return false; } finally { setBusy(false); }
   };
-  const toggle = () => {
-    if (!state.automation && !window.confirm("Turn automation on? Watched creators get recorded whenever they go live with GTA (about 1.5 GB an hour), and Claude judges the moments it finds, within the monthly cap.")) return;
-    act("/api/clips/automation", { on: !state.automation });
-  };
+  const toggle = () => act("/api/clips/automation", { on: !state.automation });
   const record = async (e) => {
     e.preventDefault();
     if (url.trim() && (await act("/api/clips/record", { url: url.trim() }))) setUrl("");
   };
   return (
-    <Panel area="live" title="Live" extra={state.recordings.length > 0 && <span className="cc-live">REC {state.recordings.length}</span>}>
+    <Panel area="live" title="Record" extra={state.recordings.length > 0 && <span className="cc-live">REC {state.recordings.length}</span>}>
       <Recordings state={state} busy={busy} act={act} />
       <div className="gc-auto">
         <span title="Records watched creators when they go live with GTA">Watch list <b className={state.automation ? "on" : ""}>{state.automation ? "on" : "off"}</b></span>
@@ -152,7 +138,55 @@ function LivePanel({ state, onChange }) {
         </div>
       </form>
       {error && <p className="gc-error" role="alert">{error}</p>}
+      <VodForm state={state} onChange={onChange} />
     </Panel>
+  );
+}
+
+// Paste a finished stream (a VOD) and, if you like, the part to take. It downloads and clips in the background.
+function VodForm({ state, onChange }) {
+  const [url, setUrl] = useState("");
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  const [error, setError] = useState(null);
+  const [sent, setSent] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    setSent(null);
+    try {
+      onChange(await post("/api/clips/vod", { url: url.trim(), start: start.trim() || null, end: end.trim() || null }));
+      setSent(start.trim() || end.trim() ? `Taking ${start.trim() || "the start"} to ${end.trim() || "the end"}.` : "Taking the whole video.");
+      setUrl(""); setStart(""); setEnd("");
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
+  };
+  return (
+    <>
+      <form className="gc-record gc-vod" onSubmit={submit}>
+        <label htmlFor="gc-vod-url">Clip a VOD</label>
+        <input id="gc-vod-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="A finished stream: YouTube, Twitch or Kick link" />
+        <div>
+          <input aria-label="From" value={start} onChange={(e) => setStart(e.target.value)} placeholder="From 1:20:00" />
+          <input aria-label="To" value={end} onChange={(e) => setEnd(e.target.value)} placeholder="To 4:20:00" />
+          <button className="btn" disabled={busy || !url.trim()}>{busy ? "Checking…" : "Clip it"}</button>
+        </div>
+        <small className="gc-days-note">Leave the times blank for the whole video. About 1.9 GB and 20¢ of judging an hour.</small>
+      </form>
+      {error && <p className="gc-error" role="alert">{error}</p>}
+      {sent && <p className="gc-days-note">{sent} It shows below as it goes.</p>}
+      {state.vods?.length > 0 && (
+        <ul className="gc-vods">
+          {state.vods.map((v) => (
+            <li key={v.id} className={v.done ? "done" : ""}>
+              <b>{v.creator}: {v.title}</b>
+              <small className="mono">{v.from} to {v.to || "end"} · {v.stage}{v.picks ? ` · ${v.picks} picks, ${v.clips} clips` : ""}</small>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
   );
 }
 
@@ -175,35 +209,97 @@ function Recordings({ state, busy, act }) {
             <b>{r.creator || r.url}</b>
             <small className="mono">REC {clockOf(now / 1000 - r.started)} · {r.pieces} pieces · {r.chat.toLocaleString()} chat</small>
           </div>
-          <button className="btn stop small" disabled={busy || r.stopping}
-            onClick={() => window.confirm(`Stop recording ${r.creator || "this stream"}? What's recorded so far still gets clipped.`) && act(`/api/sources/${r.id}/stop`)}>
-            {r.stopping ? "Stopping…" : "Stop"}
-          </button>
+          {r.stopping ? <button className="btn stop small" disabled>Stopping…</button> : (
+            <ConfirmButton className="btn stop small" disabled={busy} confirm="Sure? Stop"
+              title="What's recorded so far still gets clipped" onConfirm={() => act(`/api/sources/${r.id}/stop`)}>Stop</ConfirmButton>
+          )}
         </li>
       ))}
     </ul>
   );
 }
 
+// A button that asks for a second click instead of a browser pop-up: the app's browser pane closes pop-ups as "Cancel"
+// at once, so window.confirm() made Stop and Delete for good do nothing (2026-11-18).
+function ConfirmButton({ className, disabled, confirm, onConfirm, children, title }) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const t = setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(t);
+  }, [armed]);
+  return (
+    <button className={`${className} ${armed ? "armed" : ""}`} disabled={disabled} title={armed ? confirm : title}
+      onClick={() => { if (armed) { setArmed(false); onConfirm(); } else setArmed(true); }}>
+      {armed ? confirm : children}
+    </button>
+  );
+}
+
 const CLIP_STATUS = { edited: ["Waiting for you", "wait"], approved: ["Approved", "ok"], rejected: ["Rejected", "no"], uploaded: ["Posted", "ok"] };
 
+// Picked holds what still needs you (waiting or approved); posting a clip moves it to Uploaded, rejecting it to Rejected.
+const TABS = [
+  ["picked", "Picked", (m) => m.kept && (!m.clip || m.clip.status === "edited" || m.clip.status === "approved")],
+  ["uploaded", "Uploaded", (m) => m.clip?.status === "uploaded"],
+  ["rejected", "Rejected", (m) => m.clip?.status === "rejected"],
+  ["all", "All", () => true],
+];
+
+// The day a moment was found, on this computer's calendar (YYYY-MM-DD).
+const dayOf = (iso) => (iso ? new Date(iso).toLocaleDateString("en-CA") : "");
+const dayLabel = (day) => new Date(`${day}T12:00`).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+
 function MomentsPanel({ state, onChange }) {
-  const [all, setAll] = useState(false);
+  const [tab, setTab] = useState("picked");
+  const [day, setDay] = useState(null);  // null: the latest day with picks; "all": every day
   const [playing, setPlaying] = useState(null);
+  const [busy, setBusy] = useState(false);
   const kept = state.moments.filter((m) => m.kept);
-  const shown = all ? state.moments : kept;
+  const inTab = state.moments.filter(TABS.find((t) => t[0] === tab)[2]);
+  const days = [...new Set(inTab.map((m) => dayOf(m.found)).filter(Boolean))].sort();
+  const pickDay = tab === "picked" ? (day === "all" ? "all" : day || days[days.length - 1] || "all") : "all";
+  const shown = pickDay === "all" ? inTab : inTab.filter((m) => dayOf(m.found) === pickDay);
+  const step = (by) => {
+    const i = days.indexOf(pickDay);
+    const next = days[i === -1 ? (by < 0 ? days.length - 1 : 0) : i + by];
+    if (next) setDay(next);
+  };
   const passed = state.moments.length - kept.length;
   const open = playing && state.moments.find((m) => m.id === playing);  // kept fresh as the page refreshes
+  const purge = async () => {
+    setBusy(true);
+    try { onChange(await post("/api/clips/delete-rejected")); } finally { setBusy(false); }
+  };
   return (
     <Panel area="moments" title="Top moments" extra={
       <div className="seg small" role="group" aria-label="Which moments">
-        <button className={!all ? "active" : ""} onClick={() => setAll(false)}>Picked {kept.length}</button>
-        <button className={all ? "active" : ""} onClick={() => setAll(true)}>All {state.moments.length}</button>
+        {TABS.map(([id, label, test]) => (
+          <button key={id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>{label} {state.moments.filter(test).length}</button>
+        ))}
       </div>}>
+      {tab === "picked" && days.length > 0 && (
+        <div className="gc-days" role="group" aria-label="Which day">
+          <button className="btn small" onClick={() => step(-1)} disabled={pickDay !== "all" && days.indexOf(pickDay) <= 0} aria-label="Day before">‹</button>
+          <input type="date" value={pickDay === "all" ? "" : pickDay} min={days[0]} max={days[days.length - 1]}
+            onChange={(e) => setDay(e.target.value || "all")} aria-label="Show clips found on" />
+          <button className="btn small" onClick={() => step(1)} disabled={pickDay === "all" || days.indexOf(pickDay) >= days.length - 1} aria-label="Day after">›</button>
+          <span className="gc-days-note">{pickDay === "all" ? `All days · ${shown.length}` : `${dayLabel(pickDay)} · ${shown.length} clip${shown.length === 1 ? "" : "s"}`}</span>
+          <button className={`btn small ${pickDay === "all" ? "active" : ""}`} onClick={() => setDay(pickDay === "all" ? null : "all")}>
+            {pickDay === "all" ? "Latest day" : "All days"}</button>
+        </div>
+      )}
+      {tab === "rejected" && shown.length > 0 && (
+        <div className="gc-bulk"><ConfirmButton className="btn stop small" disabled={busy} onConfirm={purge}
+          confirm={`Sure? ${shown.length} videos are deleted for good, not moved to the Trash`}>{busy ? "Deleting…" : `Delete all ${shown.length} for good`}</ConfirmButton></div>
+      )}
       {!shown.length ? (
         <div className="gc-empty">
-          <p>{passed ? `No clips picked yet. Claude passed on ${passed} moment${passed === 1 ? "" : "s"}.` : "No moments yet. They show up here as streams are processed."}</p>
-          {passed > 0 && <button className="btn" onClick={() => setAll(true)}>See why</button>}
+          <p>{tab === "picked" && pickDay !== "all" && inTab.length ? `No picks found on ${dayLabel(pickDay)}.`
+            : tab === "uploaded" ? "Nothing marked uploaded yet. Open an approved clip and press Mark uploaded once you've posted it."
+            : tab === "rejected" ? "No rejected clips."
+            : passed ? `No clips waiting. Claude passed on ${passed} moment${passed === 1 ? "" : "s"}.` : "No moments yet. They show up here as streams are processed."}</p>
+          {tab === "picked" && passed > 0 && <button className="btn" onClick={() => setTab("all")}>See why</button>}
         </div>
       ) : (
         <ol className="gc-list">
@@ -257,8 +353,8 @@ function Review({ moment, onChange, onClose }) {
     <div className="gc-player" role="dialog" aria-modal="true" aria-label={moment.title} onClick={() => !busy && onClose()}>
       <div className="gc-review" onClick={(e) => e.stopPropagation()}>
         {fixing ? (
-          <FacecamEditor sourceId={moment.source_id} onCancel={() => setFixing(false)}
-            onSave={async (box) => { await act("Making this stream's clips again…", `/api/sources/${moment.source_id}/facecam`, { box }); setFixing(false); }} busy={busy} />
+          <FacecamEditor clipId={c.id} onCancel={() => setFixing(false)}
+            onSave={async (box) => { await act("Making this clip again…", `/api/clips/${c.id}/facecam`, { box }); setFixing(false); }} busy={busy} />
         ) : (
           <video key={c.video} src={c.video} poster={c.poster} controls autoPlay playsInline />
         )}
@@ -271,12 +367,29 @@ function Review({ moment, onChange, onClose }) {
           {!moment.permitted && <p className="gc-warn-line">{moment.creator} hasn't given permission. Uploading it is your call.</p>}
 
           <div className="gc-decide">
-            {c.status === "approved" || c.status === "rejected" ? (
-              <button className="btn" disabled={!!busy} onClick={() => act("Saving…", `/api/clips/${c.id}/review`, { decision: "edited" })}>Undo {c.status === "approved" ? "approval" : "rejection"}</button>
-            ) : (
+            {c.status === "edited" && (
               <>
                 <button className="btn go" disabled={!!busy} onClick={() => act("Saving…", `/api/clips/${c.id}/review`, { decision: "approved" })}>Approve</button>
                 <button className="btn stop" disabled={!!busy} onClick={() => act("Saving…", `/api/clips/${c.id}/review`, { decision: "rejected" })}>Reject</button>
+              </>
+            )}
+            {c.status === "approved" && (
+              <>
+                <button className="btn go" disabled={!!busy} onClick={() => act("Saving…", `/api/clips/${c.id}/review`, { decision: "uploaded" })}>Mark uploaded</button>
+                <button className="btn" disabled={!!busy} onClick={() => act("Saving…", `/api/clips/${c.id}/review`, { decision: "edited" })}>Undo approval</button>
+              </>
+            )}
+            {c.status === "uploaded" && (
+              <button className="btn" disabled={!!busy} onClick={() => act("Saving…", `/api/clips/${c.id}/review`, { decision: "approved" })}>Undo uploaded</button>
+            )}
+            {c.status === "rejected" && (
+              <>
+                <button className="btn" disabled={!!busy} onClick={() => act("Saving…", `/api/clips/${c.id}/review`, { decision: "edited" })}>Undo rejection</button>
+                <ConfirmButton className="btn stop" disabled={!!busy} confirm="Sure? It's deleted for good"
+                  onConfirm={async () => {
+                    setBusy("Deleting…");
+                    try { onChange(await del(`/api/clips/${c.id}`)); onClose(); } catch (e) { setError(e.message); } finally { setBusy(null); }
+                  }}>Delete for good</ConfirmButton>
               </>
             )}
           </div>
@@ -296,11 +409,11 @@ function Review({ moment, onChange, onClose }) {
   );
 }
 
-// Drag on the frame to draw where the streamer's camera is. Saving makes the stream's clips again.
-function FacecamEditor({ sourceId, onSave, onCancel, busy }) {
+// Drag on the frame to draw where the streamer's camera is. Saving makes this clip again; the stream's other clips keep theirs.
+function FacecamEditor({ clipId, onSave, onCancel, busy }) {
   const [box, setBox] = useState(null);
   const [drag, setDrag] = useState(null);
-  useEffect(() => { get(`/api/sources/${sourceId}/facecam`).then((f) => setBox(f.box)).catch(() => {}); }, [sourceId]);
+  useEffect(() => { get(`/api/clips/${clipId}/facecam`).then((f) => setBox(f.box)).catch(() => {}); }, [clipId]);
   const at = (e) => {
     const r = e.currentTarget.getBoundingClientRect();
     return [Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1), Math.min(Math.max((e.clientY - r.top) / r.height, 0), 1)];
@@ -310,9 +423,9 @@ function FacecamEditor({ sourceId, onSave, onCancel, busy }) {
   const big = box && box[2] - box[0] > 0.03 && box[3] - box[1] > 0.03;
   return (
     <div className="gc-cam">
-      <p>Drag over the streamer's camera.</p>
+      <p>Drag over the streamer's camera. Only this clip changes.</p>
       <div className="gc-cam-frame" onPointerDown={down} onPointerMove={move} onPointerUp={() => setDrag(null)}>
-        <img src={`/api/sources/${sourceId}/frame`} alt="A frame from this stream" draggable="false" />
+        <img src={`/api/clips/${clipId}/frame`} alt="A frame from this clip" draggable="false" />
         {box && <i style={{ left: `${box[0] * 100}%`, top: `${box[1] * 100}%`, width: `${(box[2] - box[0]) * 100}%`, height: `${(box[3] - box[1]) * 100}%` }} />}
       </div>
       <div className="gc-cam-actions">
@@ -336,10 +449,37 @@ function SystemPanel({ state }) {
   );
 }
 
+// GTA 6 Shorts that beat their own channel's normal views this month: a free read of YouTube, refreshed daily.
+function WinningPanel() {
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    const load = () => get("/api/clips/research").then((d) => alive && setData(d)).catch(() => {});
+    load();
+    const timer = setInterval(load, 20000);
+    return () => { alive = false; clearInterval(timer); };
+  }, []);
+  const shorts = data?.shorts || [];
+  return (
+    <Panel area="winning" title="Winning GTA Shorts" extra={<span className="gc-task">{data?.checking ? "Checking YouTube…" : "this month · free"}</span>}>
+      <p className="gc-days-note">Shorts that beat their own channel's normal views. Ratio, not raw views: a big channel's average Short proves nothing.</p>
+      {!shorts.length && <p className="gc-empty-line">{data?.checking ? "Reading YouTube for the first time (a few minutes)." : data?.error ? `Couldn't read YouTube: ${data.error}` : "Nothing beat its channel this month."}</p>}
+      <ul className="gc-vods">
+        {shorts.map((v) => (
+          <li key={v.id}>
+            <b><a href={v.url} target="_blank" rel="noreferrer">{v.title}</a></b>
+            <small className="mono">{v.ratio}× its normal · {v.views.toLocaleString()} views · {v.channel}</small>
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  );
+}
+
 function SchedulePanel({ state }) {
   return (
     <Panel area="schedule" title="Today's schedule">
-      {state.schedule.length ? null : <p className="gc-empty-line">Nothing scheduled. Uploading arrives with milestone 5, private at first.</p>}
+      {state.schedule.length ? null : <p className="gc-empty-line">Nothing scheduled. Post approved clips yourself, then mark them uploaded.</p>}
     </Panel>
   );
 }

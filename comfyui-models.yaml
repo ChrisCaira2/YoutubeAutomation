@@ -1,0 +1,9 @@
+# Tells ComfyUI to keep its models with the project's other models. Passed to it by .claude/launch.json.
+studio:
+  base_path: models/comfyui
+  is_default: true
+  checkpoints: checkpoints
+  diffusion_models: diffusion_models
+  text_encoders: text_encoders
+  vae: vae
+  loras: loras

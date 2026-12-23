@@ -11,11 +11,14 @@ def run(cfg: dict, db: DB, source_id: int, log=None) -> int:
     source = db.source(source_id)
     signals.measure(cfg, db, source_id, log)
     known = [c["peak"] for c in db.candidates(source_id)]
+    footage = db.footage(source_id)
     gap = cfg["detect"]["min_gap_seconds"]
     added = 0
     for m in signals.moments(cfg, db, source_id, finished=source["status"] == "ready"):
         if any(abs(m["peak"] - k) < gap for k in known):  # a live stream's peaks move a little as more of it arrives
             continue
+        if not any(f["kind"] == "piece" and f["start"] <= m["peak"] < f["start"] + f["duration"] for f in footage):
+            continue  # its video was deleted after clipping, so it couldn't be judged or edited
         db.run("INSERT OR IGNORE INTO candidates (source_id, peak, signal, signals, created_at) VALUES (?, ?, ?, ?, ?)",
                (source_id, m["peak"], m["signal"], json.dumps(m["signals"]), now()))
         known.append(m["peak"])

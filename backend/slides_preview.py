@@ -1,8 +1,8 @@
-"""Draw slides from the saved Wilt beats, with Haiku designing them.
+"""Draw slides from the saved Wilt beats, with Claude designing them.
 
     ../.venv/bin/python slides_preview.py --dry    # free: counts tokens only
-    ../.venv/bin/python slides_preview.py          # calls Haiku (about a cent), logged to job 2
-    ../.venv/bin/python slides_preview.py --reuse  # free: redraw from the last saved Haiku answer
+    ../.venv/bin/python slides_preview.py          # calls Claude (about 50 cents), logged to job 2
+    ../.venv/bin/python slides_preview.py --reuse  # free: redraw from the last saved answer
 """
 import argparse
 import asyncio
@@ -64,7 +64,7 @@ async def main():
         client = anthropic.Anthropic()
         n = client.messages.count_tokens(model=MODEL_FAST, system=system, messages=[{"role": "user", "content": prompt}],
                                          output_config={"format": {"type": "json_schema", "schema": api_schema(slide_writer.SCHEMA)}}).input_tokens
-        print(f"segments {len(board['frames'])}; input {n:,} tokens = ${n * 0.10 / 1e6:.4f}; at 15k output ${15000 * 0.5 / 1e6:.4f}; at the 32k cap ${32000 * 0.5 / 1e6:.4f}")
+        print(f"segments {len(board['frames'])}; input {n:,} tokens = ${n * 4 / 1e6:.3f}; at 15k output ${15000 * 20 / 1e6:.2f}; at the 48k cap ${48000 * 20 / 1e6:.2f}")
         return
     if args.reuse:
         raw = sorted((MEDIA_DIR / f"job-{JOB_ID}/raw").glob("slides-*.txt"))[-1]

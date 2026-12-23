@@ -1,0 +1,109 @@
+# Postiz (posts to social accounts) and n8n (runs steps on a schedule), in Docker on this Mac.
+#   Start: docker compose -f automation/docker-compose.yml up -d      Stop: the same with "down"
+# Based on https://github.com/gitroomhq/postiz-docker-compose, with fixed versions, nothing reachable from other
+# computers, passwords in automation/.env, and the parts only developers need left out.
+name: whatif-automation
+
+services:
+  postiz:
+    image: ghcr.io/gitroomhq/postiz-app:v2.30.1
+    restart: unless-stopped
+    ports: ["127.0.0.1:4007:5000"]
+    environment:
+      MAIN_URL: http://localhost:4007
+      FRONTEND_URL: http://localhost:4007
+      NEXT_PUBLIC_BACKEND_URL: http://localhost:4007/api
+      BACKEND_INTERNAL_URL: http://localhost:3000
+      JWT_SECRET: ${POSTIZ_JWT_SECRET:?missing from automation/.env}
+      DATABASE_URL: postgresql://postiz:${POSTIZ_DB_PASSWORD:?missing from automation/.env}@postiz-postgres:5432/postiz
+      REDIS_URL: redis://postiz-redis:6379
+      TEMPORAL_ADDRESS: temporal:7233
+      IS_GENERAL: "true"
+      DISABLE_REGISTRATION: ${POSTIZ_CLOSED:-false}  # set to true once your account exists
+      RUN_CRON: "true"
+      STORAGE_PROVIDER: local
+      UPLOAD_DIRECTORY: /uploads
+      NEXT_PUBLIC_UPLOAD_DIRECTORY: /uploads
+      API_LIMIT: 30
+      NX_ADD_PLUGINS: "false"
+      YOUTUBE_CLIENT_ID: ${YOUTUBE_CLIENT_ID:-}
+      YOUTUBE_CLIENT_SECRET: ${YOUTUBE_CLIENT_SECRET:-}
+      TIKTOK_CLIENT_ID: ${TIKTOK_CLIENT_ID:-}
+      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
+      FACEBOOK_APP_ID: ${FACEBOOK_APP_ID:-}
+      FACEBOOK_APP_SECRET: ${FACEBOOK_APP_SECRET:-}
+    volumes: ["postiz-config:/config/", "postiz-uploads:/uploads/"]
+    depends_on:
+      postiz-postgres: {condition: service_healthy}
+      postiz-redis: {condition: service_healthy}
+      temporal: {condition: service_healthy}
+
+  postiz-postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment: {POSTGRES_USER: postiz, POSTGRES_PASSWORD: "${POSTIZ_DB_PASSWORD}", POSTGRES_DB: postiz}
+    volumes: ["postiz-db:/var/lib/postgresql/data"]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U postiz -d postiz"], interval: 10s, timeout: 5s, retries: 10}
+
+  postiz-redis:
+    image: redis:7.2
+    restart: unless-stopped
+    volumes: ["postiz-redis:/data"]
+    healthcheck: {test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"], interval: 10s, timeout: 5s, retries: 10}
+
+  # Temporal is the scheduler Postiz needs: it and the two databases below are never opened directly.
+  temporal:
+    image: temporalio/auto-setup:1.28.1
+    restart: unless-stopped
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: ${TEMPORAL_DB_PASSWORD:?missing from automation/.env}
+      POSTGRES_SEEDS: temporal-postgres
+      DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/development-sql.yaml
+      ENABLE_ES: "true"
+      ES_SEEDS: temporal-search
+      ES_VERSION: v7
+      TEMPORAL_NAMESPACE: default
+    volumes: ["./dynamicconfig:/etc/temporal/config/dynamicconfig:ro"]
+    healthcheck: {test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "temporal:7233"], interval: 10s, timeout: 5s, retries: 20, start_period: 60s}
+    depends_on:
+      temporal-postgres: {condition: service_healthy}
+      temporal-search: {condition: service_healthy}
+
+  temporal-postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment: {POSTGRES_USER: temporal, POSTGRES_PASSWORD: "${TEMPORAL_DB_PASSWORD}"}
+    volumes: ["temporal-db:/var/lib/postgresql/data"]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U temporal"], interval: 10s, timeout: 5s, retries: 10}
+
+  temporal-search:
+    image: elasticsearch:7.17.27
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - ES_JAVA_OPTS=-Xms256m -Xmx256m
+      - xpack.security.enabled=false
+      - cluster.routing.allocation.disk.watermark.low=512mb
+      - cluster.routing.allocation.disk.watermark.high=256mb
+      - cluster.routing.allocation.disk.watermark.flood_stage=128mb
+    volumes: ["temporal-search:/usr/share/elasticsearch/data"]
+    healthcheck: {test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' || exit 1"], interval: 10s, timeout: 10s, retries: 12, start_period: 60s}
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:3.7.4
+    restart: unless-stopped
+    ports: ["127.0.0.1:5678:5678"]
+    environment:
+      N8N_HOST: localhost
+      WEBHOOK_URL: http://localhost:5678/
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?missing from automation/.env}  # losing this locks every password saved in n8n
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      GENERIC_TIMEZONE: ${TIMEZONE:-America/New_York}
+      TZ: ${TIMEZONE:-America/New_York}
+    volumes: ["n8n:/home/node/.n8n"]
+    extra_hosts: ["host.docker.internal:host-gateway"]  # how n8n reaches the studio on this Mac
+
+volumes: {postiz-config: , postiz-uploads: , postiz-db: , postiz-redis: , temporal-db: , temporal-search: , n8n: }

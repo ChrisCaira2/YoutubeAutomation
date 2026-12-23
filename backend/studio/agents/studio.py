@@ -1,10 +1,10 @@
-"""The real Studio agent. Haiku designs the slides (about a cent); voice, captions, drawing and assembly are free and local."""
+"""The real Studio agent. Claude designs the slides; voice, captions, drawing and assembly are free and local."""
 import asyncio
 import re
 
 from .. import artifacts
-from ..config import MEDIA_DIR, PROFESSOR_INTRO, VISUAL_STYLE
-from ..media import cartoon, footage, motion, photos, produce, sketch, sketch_writer, slide_writer, storyboard, themes, visuals
+from ..config import MEDIA_DIR, PICTURE_LED, PROFESSOR_INTRO, VISUAL_STYLE
+from ..media import cartoon, footage, motion, photos, produce, scene_writer, sketch, sketch_writer, slide_writer, storyboard, themes, visuals
 from ..pipeline import Route
 from .base import Agent, Outcome
 
@@ -28,13 +28,13 @@ class StudioAgent(Agent):
     async def _storyboard(self, job: dict, route: Route) -> Outcome:
         script = artifacts.latest(self.db, job["id"], "script")
         brief = artifacts.latest(self.db, job["id"], "brief")
-        if VISUAL_STYLE == "sketch":
+        if PICTURE_LED:
             return await self._sketches(job, route, script, brief)
         self.begin(job, route.task, 2)
         board = storyboard.plan(script, job["title"], visuals.STYLE["name"])
         # If this fails the job stops with a Retry button. Code-planned frames ignore the team's colors, and two Shorts went out of theme that way.
         board, rejected, cost = await slide_writer.write(self.claude, job, self.settings_fn(), script, brief, board, job["title"], self.name)
-        self.bus.emit(self.name, "progress", f"Haiku designed {len(board['frames'])} slides (${cost:.3f}); {len(rejected)} failed the number check and fell back to plain text.",
+        self.bus.emit(self.name, "progress", f"Claude designed {len(board['frames'])} slides (${cost:.3f}); {len(rejected)} failed the number check and fell back to plain text.",
                       job["id"], details={"rejected": rejected}, severity="warn" if rejected else "info")
         repeats = slide_writer.likely_repeats(board)
         if repeats:
@@ -49,14 +49,15 @@ class StudioAgent(Agent):
         return Outcome(artifacts={"storyboard": board})
 
     async def _sketches(self, job: dict, route: Route, script: dict, brief: dict) -> Outcome:
-        """The sketch look: Haiku describes a picture for every few seconds (about a cent), then FLUX draws them here for free."""
+        """The picture-led looks (sketch and cinematic): Claude describes a picture for every few seconds, then FLUX draws them here for free."""
         folder = self.folder(job["id"])
-        board = sketch_writer.plan(script, job["title"])
+        writer = scene_writer if VISUAL_STYLE == "cinematic" else sketch_writer
+        board = writer.plan(script, job["title"])
         self.begin(job, route.task, len(board["frames"]) + 2)
-        board, rejected, cost = await sketch_writer.write(self.claude, job, self.settings_fn(), script, brief, board, job["title"], self.name)
+        board, rejected, cost = await writer.write(self.claude, job, self.settings_fn(), script, brief, board, job["title"], self.name)
         board = motion.plan(sketch.attach_pictures(board, folder, script["format"]))
         to_draw = len(sketch.missing(board))
-        self.bus.emit(self.name, "progress", f"Haiku described {len(board['frames'])} frames (${cost:.3f}); {to_draw} pictures to draw, about {to_draw * 40 // 60} minutes."
+        self.bus.emit(self.name, "progress", f"Claude described {len(board['frames'])} frames (${cost:.3f}); {to_draw} pictures to draw, about {to_draw * 40 // 60} minutes."
                       + (f" {len(rejected)} descriptions named a real person or brand, or were too thin, and were replaced." if rejected else ""),
                       job["id"], details={"rejected": rejected}, severity="warn" if rejected else "info")
         self._steps_total = to_draw + 2
@@ -64,6 +65,9 @@ class StudioAgent(Agent):
         loop = asyncio.get_running_loop()
 
         def drew(message: str) -> None:  # every picture moves the bar; the activity log hears about every tenth
+            if "writing" in message:  # what happened to gibberish writing always reaches the log
+                self.bus.emit(self.name, "progress", message, job["id"], severity="info" if message.startswith("Removed") else "warn")
+                return
             self._steps_done += 1
             self.progress = min(self._steps_done / self._steps_total, 1.0)
             count = re.search(r"(\d+) of (\d+)", message)

@@ -14,6 +14,10 @@ from PIL import Image, ImageDraw
 
 from studio.media.visuals import HEAVY, font
 
+BANNER_FONT = ("/System/Library/Fonts/HelveticaNeue.ttc", ("Bold",))
+EMOJI_FONT = "/System/Library/Fonts/Apple Color Emoji.ttc"
+EMOJI_PX = 160  # Apple's emoji are bitmaps drawn at fixed sizes: drawn at this one and scaled to fit the line
+
 from . import facecam, transcribe
 from .db import DB, now
 
@@ -116,6 +120,79 @@ def credit(cfg: dict, text: str, out: Path) -> Path:
     return out
 
 
+def _is_emoji(ch: str) -> bool:
+    o = ord(ch)
+    return o >= 0x1F000 or 0x2600 <= o <= 0x27BF or 0x2B00 <= o <= 0x2BFF or o in (0x200D, 0xFE0F, 0x203C, 0x2049, 0x2122, 0x2139) or 0x2190 <= o <= 0x21FF
+
+
+def _runs(word: str) -> list[tuple[str, bool]]:
+    """A word split into plain text and emoji, which come from different fonts."""
+    runs: list[tuple[str, bool]] = []
+    for ch in word:
+        e = _is_emoji(ch)
+        if runs and runs[-1][1] == e:
+            runs[-1] = (runs[-1][0] + ch, e)
+        else:
+            runs.append((ch, e))
+    return runs
+
+
+def banner(cfg: dict, text: str, out: Path) -> Path:
+    """The attention line: black bold text, emoji and all, centred in a white rounded box (the owner's example, 2026-11-18)."""
+    from PIL import ImageFont
+    c, W = cfg["captions"], cfg["edit"]["width"]
+    max_w = int(W * c["banner_width"])
+    measure = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    emoji_font = ImageFont.truetype(EMOJI_FONT, EMOJI_PX)
+    size = int(W * c["banner_size"])
+    while True:
+        f = font(BANNER_FONT, size)
+        pad_x = int(size * 0.55)
+        scale = size * 1.05 / EMOJI_PX
+
+        def width(word: str) -> float:
+            return sum(measure.textlength(r, font=emoji_font, embedded_color=True) * scale if e else measure.textlength(r, font=f) for r, e in _runs(word))
+
+        space = measure.textlength(" ", font=f)
+        lines, cur, cur_w = [], [], 0.0
+        for word in text.split():
+            w = width(word)
+            if cur and cur_w + space + w > max_w - 2 * pad_x:
+                lines.append((cur, cur_w))
+                cur, cur_w = [], 0.0
+            cur_w += (space if cur else 0) + w
+            cur.append(word)
+        if cur:
+            lines.append((cur, cur_w))
+        if len(lines) <= c["banner_max_lines"] or size <= 24:
+            break
+        size = int(size * 0.92)
+    line_h = int(size * 1.22)
+    pad_y = int(size * 0.42)
+    box_w = int(min(max(w for _, w in lines) + 2 * pad_x, max_w))
+    img = Image.new("RGBA", (box_w, line_h * len(lines) + 2 * pad_y), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((0, 0, img.width - 1, img.height - 1), radius=int(size * 0.45), fill=(255, 255, 255, 255))
+    for i, (words, w) in enumerate(lines):
+        x = (box_w - w) / 2
+        mid = pad_y + line_h * i + line_h / 2
+        for k, word in enumerate(words):
+            if k:
+                x += space
+            for r, e in _runs(word):
+                if e:
+                    glyph = Image.new("RGBA", (int(measure.textlength(r, font=emoji_font, embedded_color=True)) + 4, int(EMOJI_PX * 1.3)), (0, 0, 0, 0))
+                    ImageDraw.Draw(glyph).text((0, glyph.height / 2), r, font=emoji_font, anchor="lm", embedded_color=True)
+                    glyph = glyph.resize((max(int(glyph.width * scale), 1), max(int(glyph.height * scale), 1)), Image.LANCZOS)
+                    img.alpha_composite(glyph, (int(x), int(mid - glyph.height / 2)))
+                    x += measure.textlength(r, font=emoji_font, embedded_color=True) * scale
+                else:
+                    d.text((x, mid), r, font=f, anchor="lm", fill=BLACK)
+                    x += measure.textlength(r, font=f)
+    img.save(out)
+    return out
+
+
 def layout(cfg: dict, box: list[float] | None, src: tuple[int, int]) -> tuple[str, str, int]:
     """The ffmpeg filter that builds the 9:16 picture from input 0, its name, and where the facecam ends (0 without one)."""
     e = cfg["edit"]
@@ -154,9 +231,21 @@ def loudness(path: Path, start: float, length: float, cfg: dict) -> dict:
 
 
 def _pieces(db: DB, source_id: int, start: float, end: float) -> tuple[Path, float, Path | None]:
-    """The file and offset to read a stretch from. A live stretch spanning two pieces is joined into one file first."""
-    inside = [s for s in db.segments(source_id) if s["start"] < end and s["start"] + s["duration"] > start]
-    if len(inside) == 1 or len({s["path"] for s in inside}) == 1:
+    """The file and offset to read a stretch from. A live stretch spanning two pieces is joined into one file first.
+    Once a stream's pieces are deleted after clipping, the window kept around each pick is read instead."""
+    footage = db.footage(source_id)
+    whole = next((f for f in footage if f["start"] <= start + 0.01 and f["start"] + f["duration"] >= end - 0.01), None)
+    if whole:
+        return Path(whole["path"]), start - whole["start"] + whole["offset"], None
+    inside = [f for f in footage if f["kind"] == "piece" and f["start"] < end and f["start"] + f["duration"] > start]
+    covered = inside and inside[0]["start"] <= start + 0.01 and inside[-1]["start"] + inside[-1]["duration"] >= end - 0.01 \
+        and all(abs(a["start"] + a["duration"] - b["start"]) < 0.05 for a, b in zip(inside, inside[1:]))
+    if not covered:
+        pad = db.one("SELECT k.start, k.duration FROM keeps k JOIN candidates c ON c.id = k.candidate_id WHERE c.source_id = ? AND k.start <= ? "
+                     "AND k.start + k.duration >= ? ORDER BY k.duration DESC", (source_id, end, start))
+        room = f" Only {pad['start']:.0f}-{pad['start'] + pad['duration']:.0f} s around it was kept." if pad else ""
+        raise ValueError(f"The stream's video for {start:.0f}-{end:.0f} s was deleted after clipping.{room}")
+    if len({s["path"] for s in inside}) == 1:
         s = inside[0]
         return Path(s["path"]), start - s["start"] + s["offset"], None
     joined = Path(inside[0]["path"]).parent / f"join-{inside[0]['idx']:05}-{inside[-1]['idx']:05}.mkv"
@@ -182,7 +271,8 @@ def edit(cfg: dict, db: DB, candidate_id: int, log=None, again: bool = False) ->
     path, offset, temp = _pieces(db, source["id"], start, end)
     probe = json.loads(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height", "-of", "json", str(path)],
                                       capture_output=True, text=True, check=True).stdout)["streams"][0]
-    cam = facecam.find(cfg, db, source["id"], log=log)
+    # A box fixed by hand for this clip wins: streamers move their camera mid-stream (the owner's call, 2026-11-18).
+    cam = json.loads(m["facecam"]) if m.get("facecam") else facecam.find(cfg, db, source["id"], log=log)
     graph, kind, cam_h = layout(cfg, cam["box"], (probe["width"], probe["height"]))
 
     out_dir = cfg["paths"]["media"] / "out"
@@ -193,15 +283,26 @@ def edit(cfg: dict, db: DB, candidate_id: int, log=None, again: bool = False) ->
     handle = creator.get("channel_url", "").split("://")[-1].removeprefix("www.").rstrip("/") or creator.get("name", "")
     badge = credit(cfg, handle, work / "credit.png")
     badge_y = (cam_h - Image.open(badge).height // 2) if cam_h else int(e["height"] * 0.06)
+    # The attention line sits across the seam between facecam and gameplay (or the gameplay's top edge without a
+    # facecam), and the credit moves just under it.
+    top_box = None
+    if cfg["captions"].get("banner") and (m.get("banner") or "").strip():
+        top_box = banner(cfg, m["banner"].strip(), work / "banner.png")
+        seam = cam_h or int((e["height"] - e["width"] * probe["height"] / probe["width"]) / 2)
+        bh = Image.open(top_box).height
+        top_y = max(int(seam - bh / 2), int(e["height"] * 0.03))
+        badge_y = top_y + bh + int(e["width"] * 0.015)
     level = loudness(path, offset, length, cfg)
     out = out_dir / f"{source['id']:05}-{candidate_id:06}.mp4"
     poster = out.with_suffix(".jpg")
     graph += (f";[1:v]format=rgba[caps];[base][caps]overlay=0:{cap_y}:eof_action=pass[withcaps];"
-              f"[withcaps][2:v]overlay=(W-w)/2:{badge_y},fps={e['fps']},format=yuv420p[v];"
+              + (f"[withcaps][3:v]overlay=(W-w)/2:{top_y}[withtop];" if top_box else "")
+              + f"[{'withtop' if top_box else 'withcaps'}][2:v]overlay=(W-w)/2:{badge_y},fps={e['fps']},format=yuv420p[v];"
               f"[0:a]loudnorm=I={e['lufs']}:TP={e['true_peak']}:LRA=11:measured_I={level['input_i']}:measured_TP={level['input_tp']}:"
               f"measured_LRA={level['input_lra']}:measured_thresh={level['input_thresh']}:offset={level['target_offset']}:linear=true,aresample=48000[a]")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{offset:.3f}", "-t", f"{length:.3f}", "-i", str(path),
                     "-f", "concat", "-safe", "0", "-i", str(track), "-loop", "1", "-i", str(badge),
+                    *(["-loop", "1", "-i", str(top_box)] if top_box else []),
                     "-filter_complex", graph, "-map", "[v]", "-map", "[a]", "-t", f"{length:.3f}",
                     "-c:v", "libx264", "-preset", e["preset"], "-crf", str(e["crf"]), "-profile:v", "high", "-c:a", "aac", "-b:a", "192k",
                     "-movflags", "+faststart", str(out)], check=True)
@@ -209,6 +310,7 @@ def edit(cfg: dict, db: DB, candidate_id: int, log=None, again: bool = False) ->
     if temp:
         temp.unlink(missing_ok=True)
         temp.with_suffix(".txt").unlink(missing_ok=True)
+    shutil.rmtree(work, ignore_errors=True)  # the caption frames are in the video now (they took 6 MB a clip)
     measured = float(loudness(out, 0, length, cfg)["input_i"])
     if abs(measured - e["lufs"]) > 0.5:
         # A shout far above the talking keeps the gentle pass from reaching the target without clipping:
@@ -224,8 +326,9 @@ def edit(cfg: dict, db: DB, candidate_id: int, log=None, again: bool = False) ->
                   lufs=float(measured), created_at=now())
     if done:  # the same clip, made again: it keeps its id and goes back to waiting for your review
         db.run(f"UPDATE clips SET {', '.join(f'{k} = ?' for k in fields)}, status = 'edited' WHERE id = ?", (*fields.values(), done["id"]))
-    else:
-        db.run(f"INSERT INTO clips ({', '.join(fields)}) VALUES ({', '.join('?' * len(fields))})", tuple(fields.values()))
+    else:  # another process may have made it meanwhile (a clip made by hand while a stream is being followed): the same file, so update it
+        db.run(f"INSERT INTO clips ({', '.join(fields)}) VALUES ({', '.join('?' * len(fields))}) "
+               f"ON CONFLICT(candidate_id) DO UPDATE SET {', '.join(f'{k} = excluded.{k}' for k in fields if k != 'candidate_id')}", tuple(fields.values()))
     log and log.info("Clip %s: %s, %.1f s, %s LUFS -> %s", candidate_id, kind, length, measured, out.name)
     return db.one("SELECT * FROM clips WHERE candidate_id = ?", (candidate_id,))
 
@@ -254,7 +357,11 @@ def trim(cfg: dict, db: DB, candidate_id: int, start_by: float = 0.0, end_by: fl
     if not c["min_seconds"] <= end - start <= c["max_seconds"]:
         raise ValueError(f"That would make the clip {end - start:.0f} s long; clips run {c['min_seconds']}-{c['max_seconds']} s.")
     db.set_candidate(candidate_id, start=round(start, 2), end=round(end, 2))
-    return edit(cfg, db, candidate_id, log, again=True)
+    try:
+        return edit(cfg, db, candidate_id, log, again=True)
+    except Exception:  # e.g. further than the video kept after the stream was deleted: the clip stays as it was
+        db.set_candidate(candidate_id, start=m["start"], end=m["end"])
+        raise
 
 
 def redo_source(cfg: dict, db: DB, source_id: int, log=None) -> int:

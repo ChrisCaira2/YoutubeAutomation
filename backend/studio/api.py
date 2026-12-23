@@ -3,6 +3,7 @@ import asyncio
 import fcntl
 import json
 import os
+import threading
 import time
 from contextlib import asynccontextmanager
 
@@ -16,10 +17,12 @@ from .agents import AGENT_DEFS
 from .agents.mock import MockAgent
 from .db import DB
 from .events import EventBus
-from .media import finder
+from .media import finder, voice
 from .pipeline import CHANGE_TARGETS, STAGE_LABELS, STAGES
 from .showrunner import Showrunner
-from .topics import sync_topics
+from .topics import public as topic_list
+from .topics import CRITERIA, sync_topics
+from .wings import everyone
 
 
 def single_instance(db_path: str, wait_seconds: float = 15.0):
@@ -120,8 +123,10 @@ def create_app(db_path: str = config.DB_PATH, speed: float = config.MOCK_SPEED, 
             "channel": config.CHANNEL_NAME,
             "host": config.HOST_NAME,
             "workspace": config.WORKSPACE,
-            "workspaces": [{"id": k, "label": w["label"], "url": f"http://127.0.0.1:{w['port']}", "current": k == config.WORKSPACE}
+            "workspaces": [{"id": k, "label": w["label"], "url": f"http://127.0.0.1:{w['port']}", "current": k == config.WORKSPACE, "parked": w.get("parked", False)}
                            for k, w in {**config.WORKSPACES, **config.WINGS}.items()],
+            "features": {"topic_scores": bool(config.RECIPE.get("score_topics")), "radar": bool(config.RECIPE.get("competitors")), "shorts": config.RECIPE.get("shorts_wanted", 3),
+                         "voices": voice.options()},
             "mode": config.MODE,
             "stages": [{"id": s, "label": STAGE_LABELS[s]} for s in STAGES],
             "change_targets": list(CHANGE_TARGETS),
@@ -149,6 +154,54 @@ def create_app(db_path: str = config.DB_PATH, speed: float = config.MOCK_SPEED, 
     def system_load():
         return system.machine()
 
+    @app.get("/api/wings")
+    def wings():
+        """Every channel at a glance, asked from its own server on this Mac. One that isn't running says so."""
+        return everyone(config.WORKSPACE, state)
+
+    radar_file = config.ROOT / "data" / f"radar-{config.WORKSPACE}.json"
+    radar_state = {"running": False, "error": None}
+
+    @app.get("/api/radar")
+    def radar():
+        from research import radar as reader
+        return {**radar_state, "found": reader.load(radar_file)}
+
+    @app.post("/api/radar/refresh")
+    def radar_refresh():
+        """Read the competitors' channels again. Free: public pages only. Runs in the background."""
+        from research import radar as reader
+        competitors = config.RECIPE.get("competitors")
+        if not competitors:
+            raise HTTPException(409, "This channel has no competitor list")
+        if radar_state["running"]:
+            return radar()
+
+        def work():
+            try:
+                reader.save(radar_file, reader.scan(competitors))
+                radar_state["error"] = None
+            except Exception as exc:
+                radar_state["error"] = str(exc)[:200]
+            finally:
+                radar_state["running"] = False
+
+        radar_state.update(running=True, error=None)
+        threading.Thread(target=work, daemon=True).start()
+        return radar()
+
+    @app.get("/api/topics/criteria")
+    def topic_criteria():
+        return [{"key": k, "label": label.split(":")[0], "weight": w} for k, label, w in CRITERIA]
+
+    @app.post("/api/topics/generate")
+    async def generate_topics():
+        from research import radar as reader
+        if not config.RECIPE.get("score_topics"):
+            raise HTTPException(409, "This channel's topics come from its own list")
+        guard(sr.new_topics, reader.load(radar_file) or {})
+        return {"started": True}
+
     @app.get("/api/forecast")
     def cost_forecast(format: str = "long"):
         if format not in ("long", "short"):
@@ -172,7 +225,7 @@ def create_app(db_path: str = config.DB_PATH, speed: float = config.MOCK_SPEED, 
 
     @app.get("/api/topics")
     def topics():
-        return db.all("SELECT * FROM topics ORDER BY id")
+        return topic_list(db)
 
     @app.get("/api/playbook")
     def playbook():
@@ -253,6 +306,10 @@ def create_app(db_path: str = config.DB_PATH, speed: float = config.MOCK_SPEED, 
     async def make_shorts(job_id: int):
         return guard(sr.make_shorts, job_id)
 
+    @app.post("/api/jobs/{job_id}/check_script")
+    async def check_script(job_id: int):
+        return guard(sr.check_script, job_id)
+
     @app.post("/api/jobs/{job_id}/make_package")
     async def make_package(job_id: int):
         return guard(sr.make_package, job_id)
@@ -330,7 +387,7 @@ def create_app(db_path: str = config.DB_PATH, speed: float = config.MOCK_SPEED, 
         unknown = set(body) - allowed
         if unknown:
             raise HTTPException(422, f"unknown settings: {sorted(unknown)}")
-        if body.get("tts_voice", "am_michael") not in ("am_michael", "am_adam", "am_eric", "am_onyx"):
+        if body.get("tts_voice", "am_michael") not in {v["id"] for v in voice.options()}:
             raise HTTPException(422, "unknown narrator voice")
         for k, v in body.items():
             db.set_setting(k, v)

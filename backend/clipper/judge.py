@@ -12,10 +12,14 @@ from pathlib import Path
 
 import anthropic
 
-from studio.llm import _schema_problem, api_schema, usage_cost
+from studio.llm import _schema_problem, answer_text, api_schema, usage_cost
 
 from . import transcribe
 from .db import DB, now
+
+# What Claude can call a moment. Older clips may carry a kind no longer listed; the hub shows those as they are.
+MOMENT_KINDS = ["glitch_chaos", "clueless", "funny", "big_play", "chase_shootout", "reaction", "story_reveal", "informative", "other"]
+
 
 SCHEMA = {
     "type": "object",
@@ -24,17 +28,20 @@ SCHEMA = {
     "properties": {"moments": {"type": "array", "items": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["id", "keep", "hook", "standalone", "payoff", "start", "end", "moment", "title", "caption", "hashtags", "reason"],
+        "required": ["id", "keep", "gta", "unique", "hook", "standalone", "payoff", "start", "end", "moment", "title", "banner", "caption", "hashtags", "reason"],
         "properties": {
             "id": {"type": "integer"},
             "keep": {"type": "boolean"},
+            "gta": {"type": "boolean"},
+            "unique": {"type": "integer", "minimum": 0, "maximum": 10},
             "hook": {"type": "integer", "minimum": 0, "maximum": 10},
             "standalone": {"type": "integer", "minimum": 0, "maximum": 10},
             "payoff": {"type": "integer", "minimum": 0, "maximum": 10},
             "start": {"type": "number"},
             "end": {"type": "number"},
-            "moment": {"type": "string", "enum": ["glitch_chaos", "chase_shootout", "reaction", "story_reveal", "other"]},
+            "moment": {"type": "string", "enum": MOMENT_KINDS},
             "title": {"type": "string"},
+            "banner": {"type": "string"},
             "caption": {"type": "string"},
             "hashtags": {"type": "array", "items": {"type": "string"}},
             "reason": {"type": "string"},
@@ -53,26 +60,70 @@ A strong clip:
 - hooks in the first two seconds: it starts on the action or the line that makes you stay, not on setup;
 - stands alone: someone scrolling, who has never seen this streamer, understands it without context;
 - pays off quickly: the funny, shocking or impressive part lands, and the clip ends soon after it.
-Moments worth the most: glitches and chaos, chases and shootouts, big streamer reactions, story moments and reveals.
+Kinds of moment worth clipping (the "moment" field):
+- glitch_chaos: a glitch, broken physics, or chaos nobody planned;
+- clueless: something wild happens and the streamer doesn't notice or gets it completely wrong. Chat is the tell:
+  it erupts (KEKW, Clueless, WTF, "behind you") while the streamer carries on. The viewer is in on it; let the clip
+  run long enough to show both what happened and that the streamer missed it;
+- funny: a genuinely funny line, NPC, fail or bit, landing on the laugh;
+- big_play: a crazy piece of gameplay: an impossible escape, stunt, shot, jump or save;
+- chase_shootout: a chase or shootout with a payoff;
+- reaction: a big streamer reaction, when what caused it is on screen too;
+- story_reveal: a story moment or reveal;
+- informative: the streamer shows or explains something useful or surprising about the game: a secret, a hidden
+  detail, a trick, how something works, a money or speed tip. It must be clear and complete within the clip, and
+  worth knowing for someone who plays; score its hook on how surprising the fact is, not on loudness;
+- other: anything else.
+Weigh them evenly: a quiet informative or clueless moment can score as high as a loud one.
+
+What actually gets views (the channel's own YouTube numbers, 2026-11-23): one-of-a-kind moments built around
+something strange and specific (a fight in a G-string with a broken pool cue, jumping a raised drawbridge, an
+alligator taking someone off a boat, a shop full of birds). The same stream gets clipped by dozens of channels, and
+YouTube shows only a copy or two of the same moment, so generic GTA beats (a cop chase, a crash, a wanted level,
+getting busted or Wasted, stealing a car) get fewer views. That goes in the unique score only, which lifts the
+best moments higher. Rate hook, standalone and payoff on their own merits: a well-cut ordinary moment is still a
+good clip and keeps its marks.
 {game_rule}
 
 For each moment return:
 - keep: whether it should become a clip;
+- gta: whether GTA gameplay (any GTA game) is what's on screen in this moment;
+- unique: 0-10, how one-of-a-kind it is: would a viewer have seen this in another GTA clip this week? A routine
+  chase, crash or wanted level is 2-4 at most; something nobody else will have, with a strange specific image
+  at its centre, is 8-10. A high score lifts the moment above the rest; a low one costs it nothing;
 - hook, standalone, payoff: 0-10 each, honestly (most moments aren't clips);
-- start and end in excerpt seconds: {min_s}-{max_s} seconds long, starting just before the first line that matters
-  and ending just after the payoff. They'll be moved onto word boundaries;
+- start and end in excerpt seconds: {min_s}-{max_s} seconds long, ending just after the payoff. Start on the gameplay
+  that leads into the moment, not on the reaction: a viewer should see what happened (the crash, the chase, the NPC),
+  usually 5 to 10 seconds before the streamer reacts. They'll be moved onto word boundaries;
 - moment: the kind;
 - title: under 70 characters, saying what happens as a viewer would put it. No ALL CAPS, no emoji spam, nothing
   that didn't happen. Use the streamer's name when it helps;
-- caption: one short line for the description;
+{banner_rule}- caption: one short line for the description;
 - hashtags: 3 to 6, no spaces, starting with the tag of the game on screen (#GTA6 only for GTA 6; #GTA5 for GTA V,
   #GTA4 for GTA IV, and so on), never a tag for a game that isn't shown;
 - reason: one sentence on why, for the owner checking your picks.
 Return every moment you were given, by id."""
 
 
+BANNER_RULE = """- banner: the line shown in a white box across the middle of the video, the whole way through, to stop the scroll:
+  10 to 20 words in the third person, starting with the streamer's name (or the short name fans use), setting up
+  what happens without giving away the ending. Name the strange, specific thing early (the alligator, the drawbridge). Put the 2 to 4 words that carry the drama in CAPITALS, and end with
+  "..." and 2 or 3 emoji that fit, like: xQc thought he FINALLY lost the cops until a HELICOPTER showed up out of
+  NOWHERE... 😭🚁👀  Only what really happened;
+"""
+
+BANNERS_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["banners"],
+                  "properties": {"banners": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["id", "banner"],
+                                                                        "properties": {"id": {"type": "integer"}, "banner": {"type": "string"}}}}}}
+
+
 class BudgetExceeded(Exception):
     pass
+
+
+def capped(db: DB) -> bool:
+    """This month's cap has been hit: moments found from now on are never judged."""
+    return db.setting("capped_month") == now()[:7]
 
 
 def clock(t: float) -> str:
@@ -105,7 +156,12 @@ def snap(cfg: dict, words: list[dict], start: float, end: float, bounds: tuple[f
     lo, hi = bounds
     inside = [w for w in words if w["end"] > start - 0.3 and w["start"] < end + 0.3]
     if inside:
-        start = inside[0]["start"] - c["lead_seconds"]
+        # The start lands on a word only when one is there: a word cut in half starts whole, and a word just after pulls
+        # the cut onto it. Quiet gameplay before the first word stays in (2026-11-18: snapping to the first word cut the
+        # lead-up and left only the reaction).
+        first_word = inside[0]
+        if first_word["start"] < start < first_word["end"] or first_word["start"] - start <= 1.0:
+            start = first_word["start"] - c["lead_seconds"]
         last = inside[-1]
         first = inside[0]
         finished = last["word"][-1:] in ".?!"
@@ -132,9 +188,14 @@ def snap(cfg: dict, words: list[dict], start: float, end: float, bounds: tuple[f
     return round(start, 2), round(end, 2)
 
 
-def frame(db: DB, source_id: int, t: float, width: int) -> bytes | None:
-    """A small JPEG of the stream at `t` seconds, from whichever piece holds that moment."""
-    piece = next((s for s in db.segments(source_id) if s["start"] <= t < s["start"] + s["duration"]), None)
+def frame(db: DB, source_id: int, t: float, width: int, nearest: bool = False) -> bytes | None:
+    """A small JPEG of the stream at `t` seconds, from whichever piece (or kept window) holds that moment.
+    With `nearest`, a moment whose video was deleted after clipping gives the closest picture still on disk instead."""
+    footage = db.footage(source_id)
+    piece = next((s for s in footage if s["start"] <= t < s["start"] + s["duration"]), None)
+    if not piece and nearest and footage:
+        piece = min(footage, key=lambda s: min(abs(t - s["start"]), abs(t - s["start"] - s["duration"])))
+        t = min(max(t, piece["start"]), piece["start"] + piece["duration"] - 0.5)
     if not piece:
         return None
     at = t - piece["start"] + piece["offset"]
@@ -175,7 +236,7 @@ def run(cfg: dict, db: DB, source_id: int, client: anthropic.Anthropic | None = 
     game_rule = ("Not GTA (another game, just chatting, sponsor reads, waiting screens) is never a keep." if j["require_gta"] else
                  "This is a test run on a stream that may not be GTA: judge the moment on its own merits, whatever the game. "
                  "Just chatting, sponsor reads and waiting screens still aren't clips.")
-    system = SYSTEM.format(channel=j["channel"], min_s=c["min_seconds"], max_s=c["max_seconds"], game_rule=game_rule)
+    system = SYSTEM.format(channel=j["channel"], min_s=c["min_seconds"], max_s=c["max_seconds"], game_rule=game_rule, banner_rule=BANNER_RULE)
     client = client or anthropic.Anthropic()
     judged = 0
     for batch in (waiting[i:i + j["per_call"]] for i in range(0, len(waiting), j["per_call"])):
@@ -190,18 +251,21 @@ def run(cfg: dict, db: DB, source_id: int, client: anthropic.Anthropic | None = 
         worst = reserve(cfg, system + prompt, sum(b["type"] == "image" for b in content))
         spent = db.spent_this_month()
         if spent + worst > cfg["budget"]["monthly_usd"]:
+            db.set_setting("capped_month", now()[:7])  # nothing more is judged this month: prune stops waiting on unjudged moments
             raise BudgetExceeded(f"Judging the next {len(batch)} moments could cost up to ${worst:.2f}; this month's spend is ${spent:.2f} "
                                  f"of the ${cfg['budget']['monthly_usd']:.2f} cap. Not starting it.")
         response = client.messages.create(model=j["model"], max_tokens=j["max_tokens"], system=system, messages=[{"role": "user", "content": content}],
-                                          output_config={"format": {"type": "json_schema", "schema": api_schema(SCHEMA)}})
+                                          output_config={"effort": j["effort"], "format": {"type": "json_schema", "schema": api_schema(SCHEMA)}})
         cost = usage_cost(response.model, response.usage)[0]
         db.add_spend("judge", source_id, response.model, response.usage.input_tokens, response.usage.output_tokens, cost)
-        text = "".join(b.text for b in response.content if b.type == "text")
+        text = answer_text(response)
         try:
             answer = json.loads(text)
             problem = _schema_problem(SCHEMA, answer)
         except json.JSONDecodeError:
             answer, problem = None, "not valid JSON"
+        if response.stop_reason != "end_turn":  # declined, cut off, or never fit the format: don't trust what came back
+            problem = f"stopped early: {response.stop_reason}"
         if problem:
             raw = cfg["paths"]["media"] / "sources" / f"{source_id:05}" / "raw" / f"judge-{now().replace(':', '-')}.txt"
             raw.parent.mkdir(parents=True, exist_ok=True)
@@ -217,18 +281,64 @@ def run(cfg: dict, db: DB, source_id: int, client: anthropic.Anthropic | None = 
                 db.set_candidate(m["id"], status="error", reason="Claude left this moment out.")
                 continue
             lo, hi = windows[m["id"]]
-            start, end = snap(cfg, words, lo + v["start"], lo + v["end"], (lo, hi))
-            claude = (v["hook"] + v["standalone"] + v["payoff"]) / 3
+            # At least lead_in_seconds of what happened before the reaction peak, so a viewer sees the gameplay, not just the face.
+            cut_start = min(lo + v["start"], m["peak"] - c["lead_in_seconds"])
+            start, end = snap(cfg, words, max(cut_start, lo), lo + v["end"], (lo, hi))
+            craft = (v["hook"] + v["standalone"] + v["payoff"]) / 3
+            # One-of-a-kind moments and the kinds the owner wants rank higher; ordinary ones aren't marked down (2026-11-24).
+            bonus = j["unique_bonus"] * max(0, v["unique"] - 5) + (j["kind_bonus"] if v["moment"] in j["favoured_kinds"] else 0)
+            claude = min(craft + bonus, 10)
             signal = min(m["signal"] / (d["z_cap"] * sum(d["weights"].values()) / 4), 1) * 10  # the signals' score on Claude's 0-10 scale
             tags = [t if t.startswith("#") else f"#{t}" for t in (x.replace(" ", "") for x in v["hashtags"])]
-            db.set_candidate(m["id"], status="judged" if v["keep"] else "dropped", start=start, end=end, moment=v["moment"],
-                             scores=json.dumps({k: v[k] for k in ("hook", "standalone", "payoff")}),
-                             score=round(j["claude_weight"] * claude + j["signal_weight"] * signal, 2),
-                             title=v["title"].strip(), caption=v["caption"].strip(), hashtags=json.dumps(tags), reason=v["reason"].strip(), judged_at=now())
+            score = round(j["claude_weight"] * claude + j["signal_weight"] * signal, 2)
+            # A clip only when it scores at least pick_score (the owner's call, 2026-11-18), and never when it isn't GTA
+            # while require_gta is on.
+            picked = score >= j["pick_score"] and (v["gta"] or not j["require_gta"])
+            db.set_candidate(m["id"], status="judged" if picked else "dropped", start=start, end=end, moment=v["moment"],
+                             scores=json.dumps({k: v[k] for k in ("unique", "hook", "standalone", "payoff")}),
+                             score=score,
+                             title=v["title"].strip(), banner=(v.get("banner") or "").strip(), caption=v["caption"].strip(), hashtags=json.dumps(tags), reason=v["reason"].strip(), judged_at=now())
             judged += 1
         log and log.info("Judged %d moments for $%.4f (%s).", len(batch), cost, response.model)
     export(cfg, db, source_id)
     return judged
+
+
+def banners(cfg: dict, db: DB, candidate_ids: list[int], client: anthropic.Anthropic | None = None, log=None) -> int:
+    """Write the attention line for moments judged before banners existed (2026-11-18), from each clip's own words. Text only, cheap."""
+    j = cfg["judge"]
+    client = client or anthropic.Anthropic()
+    system = (f"You write the on-screen banner for clips on {j['channel']}, a YouTube Shorts and TikTok channel of GTA 6 stream highlights. "
+              "For each clip you get the streamer, its title, what happens, and its transcript. Return for each, by id:\n" + BANNER_RULE)
+    done = 0
+    todo = [db.one("SELECT * FROM candidates WHERE id = ?", (i,)) for i in candidate_ids]
+    for batch in (todo[i:i + 15] for i in range(0, len(todo), 15)):
+        parts = []
+        for m in batch:
+            source = db.source(m["source_id"])
+            creator = db.one("SELECT name FROM creators WHERE id = ?", (source["creator_id"],)) or {"name": "the streamer"}
+            words = [w for w in transcribe.transcript(db, m["source_id"]) if m["start"] - 0.05 <= w["start"] < m["end"]]
+            parts.append(f"## Clip {m['id']}\nStreamer: {creator['name']}\nTitle: {m['title']}\nWhat happens: {m['reason']} {m['caption'] or ''}\n"
+                         f"Transcript: {' '.join(w['word'] for w in words)[:2500]}")
+        prompt = "\n\n".join(parts)
+        usage = type("U", (), {"input_tokens": len(system + prompt) // 3, "output_tokens": cfg["judge"]["max_tokens"]})()
+        worst, spent = usage_cost(j["model"], usage)[0], db.spent_this_month()
+        if spent + worst > cfg["budget"]["monthly_usd"]:
+            raise BudgetExceeded(f"Writing {len(batch)} banners could cost up to ${worst:.2f}; this month's spend is ${spent:.2f}. Not starting it.")
+        response = client.messages.create(model=j["model"], max_tokens=j["max_tokens"], system=system, messages=[{"role": "user", "content": prompt}],
+                                          output_config={"effort": j["effort"], "format": {"type": "json_schema", "schema": api_schema(BANNERS_SCHEMA)}})
+        cost = usage_cost(response.model, response.usage)[0]
+        db.add_spend("banners", None, response.model, response.usage.input_tokens, response.usage.output_tokens, cost)
+        ids = {m["id"] for m in batch}
+        text = answer_text(response)
+        if response.stop_reason != "end_turn" or not text:
+            raise ValueError(f"Claude returned no banners ({response.stop_reason}); ${cost:.4f} was spent. Not retrying on its own.")
+        for b in json.loads(text)["banners"]:
+            if b["id"] in ids and b["banner"].strip():
+                db.set_candidate(b["id"], banner=b["banner"].strip())
+                done += 1
+        log and log.info("Wrote %d banners for $%.4f.", len(batch), cost)
+    return done
 
 
 def export(cfg: dict, db: DB, source_id: int) -> Path:

@@ -218,8 +218,8 @@ def test_scores_and_records_are_not_equations(text):
 
 
 def test_slide_design_gets_room_to_finish_and_stays_inside_its_reserve():
-    assert slide_writer.output_limit(22) >= 32_000 and slide_writer.output_limit(500) == 64_000
-    assert 64_000 * 0.50 / 1e6 <= slide_writer.RESERVE_USD
+    assert slide_writer.output_limit(22) >= 20_000 and slide_writer.output_limit(500) == 48_000
+    assert 48_000 * 20 / 1e6 <= slide_writer.RESERVE_USD
 
 
 NARRATION = "It treats each game as a coin flip. But it shows why that 1 in 60 was really a bet on a single night."

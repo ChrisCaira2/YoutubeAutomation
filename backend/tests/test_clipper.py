@@ -7,8 +7,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
-from clipper import detect, edit, facecam, ingest, judge, settings, signals, sweep, transcribe
+from clipper import detect, edit, facecam, ingest, judge, prune, settings, signals, sweep, transcribe
 from clipper.db import DB
 
 SAMPLE = Path(__file__).parent / "fixtures" / "sample-stream.mp4"
@@ -18,6 +19,19 @@ SAMPLE = Path(__file__).parent / "fixtures" / "sample-stream.mp4"
 def cfg(tmp_path):
     return settings.load(paths={"database": str(tmp_path / "clips.db"), "media": str(tmp_path / "media"), "log": str(tmp_path / "clips.log")},
                          ingest={"segment_seconds": 8, "live_poll_seconds": 0.2})
+
+
+@pytest.fixture(autouse=True)
+def needs_whisper(monkeypatch):
+    """Tests that listen to the sample stream skip, with the reason, when the Whisper model isn't on this machine."""
+    real = transcribe._model
+
+    def load(name, compute_type):
+        if not any(p.stat().st_size > 5e7 for p in transcribe.MODEL_DIR.rglob("*") if p.is_file()):
+            pytest.skip("Whisper model not downloaded")
+        return real(name, compute_type)
+
+    monkeypatch.setattr(transcribe, "_model", load)
 
 
 @pytest.fixture
@@ -100,16 +114,26 @@ def test_an_unfinished_live_piece_waits_for_the_next(cfg, db, tmp_path):
     assert ingest.register_finished(db, source, files, include_last=True) == 1
 
 
-def test_a_watched_creator_is_recorded_only_with_gta_in_the_title(cfg, db, monkeypatch):
+def test_a_watched_creator_is_recorded_only_when_the_stream_is_in_a_gta_category(cfg, db, monkeypatch):
     who = db.creator("streamer", "twitch", "https://twitch.tv/streamer")
     db.set_creator(who["id"], watch=1)
     started = []
     monkeypatch.setattr(ingest.subprocess, "Popen", lambda args, **kw: started.append(args) or type("P", (), {"poll": lambda self: None})())
-    monkeypatch.setattr(ingest, "probe", lambda url: {"live": True, "title": "Just Chatting"})
+    live = lambda title, category: (lambda url: {"live": True, "title": title, "category": category})  # noqa: E731
+    monkeypatch.setattr(ingest, "live_now", live("GTA 6 SOON | IRL | giveaways", "Just Chatting"))  # a real title, 2026-11-17
     ingest.watch(cfg, db, rounds=1)
-    monkeypatch.setattr(ingest, "probe", lambda url: {"live": True, "title": "GTA 6 DAY ONE!!"})
+    assert not started
+    monkeypatch.setattr(ingest, "live_now", live("DAY ONE!!", "Grand Theft Auto VI"))  # the category counts, whatever the title says
     ingest.watch(cfg, db, rounds=1)
     assert len(started) == 1 and started[0][-1] == "https://twitch.tv/streamer"
+    assert ingest.plays_gta(cfg, {"title": "GTA 6 day one", "category": ""})  # no category given: the title decides
+    assert not ingest.plays_gta(cfg, {"title": "NoPixel RP", "category": "Grand Theft Auto V"})  # GTA V roleplay isn't GTA 6
+
+
+def test_streamlink_reports_a_live_channels_game():
+    """Needs the network, so it only reports what streamlink sees; the shape is what matters."""
+    info = ingest.live_now("https://www.twitch.tv/this-channel-does-not-exist-404x")
+    assert info["live"] is False and set(info) == {"live", "title", "category", "error"}
 
 
 def test_twitch_vods_go_without_chat_but_live_twitch_chat_is_kept(cfg, db, monkeypatch):
@@ -167,11 +191,11 @@ class FakeClaude:
         ids = [int(x) for x in re.findall(r"## Moment (\d+)", kw["text"])]
         text = json.dumps({"moments": [{**self.verdict, "id": i} for i in ids]})
         usage = type("U", (), {"input_tokens": 3000, "output_tokens": 600})()
-        return type("R", (), {"model": "claude-sonnet-5-5", "usage": usage, "content": [type("B", (), {"type": "text", "text": text})()]})()
+        return type("R", (), {"model": "claude-opus-5-6", "stop_reason": "end_turn", "usage": usage, "content": [type("B", (), {"type": "text", "text": text})()]})()
 
 
-VERDICT = {"keep": True, "hook": 8, "standalone": 7, "payoff": 9, "start": 3.0, "end": 30.0, "moment": "reaction",
-           "title": "He jumped a car off the pier and landed it", "caption": "Pier jump of the year", "hashtags": ["#GTA6", "gta6clips"], "reason": "Clear setup and a loud payoff."}
+VERDICT = {"keep": True, "gta": True, "unique": 8, "hook": 8, "standalone": 7, "payoff": 9, "start": 3.0, "end": 30.0, "moment": "reaction",
+           "title": "He jumped a car off the pier and landed it", "banner": "He jumped a car off the PIER and somehow LANDED it... 😳🚗", "caption": "Pier jump of the year", "hashtags": ["#GTA6", "gta6clips"], "reason": "Clear setup and a loud payoff."}
 
 
 def test_claude_picks_are_cut_on_words_ranked_and_charged(cfg, db):
@@ -187,15 +211,62 @@ def test_claude_picks_are_cut_on_words_ranked_and_charged(cfg, db):
     assert "Test streamer" in fake.prompts[0]["text"] and "GTA 6 Clip Central" in fake.prompts[0]["system"]
     images = [b for b in fake.prompts[0]["messages"][0]["content"] if b["type"] == "image"]
     assert len(images) == cfg["judge"]["frames"] and base64.b64decode(images[0]["source"]["data"])[:2] == b"\xff\xd8"  # real JPEGs from the stream
-    assert db.spent_this_month() == pytest.approx(3000 * 2 / 1e6 + 600 * 10 / 1e6)
+    assert db.spent_this_month() == pytest.approx(3000 * 4 / 1e6 + 600 * 20 / 1e6)
     assert judge.run(cfg, db, source["id"], client=fake) == 0 and len(fake.prompts) == 1  # judged once, paid once
     assert json.loads((cfg["paths"]["media"] / "sources" / f"{source['id']:05}" / "candidates.json").read_text())[0]["title"] == VERDICT["title"]
+
+
+def test_an_answer_claude_stopped_early_is_never_used(cfg, db):
+    source = _transcribed_sample(cfg, db)
+    detect.run(cfg, db, source["id"])
+    fake = FakeClaude(VERDICT)
+    whole = fake.create
+
+    def cut(**kw):
+        response = whole(**kw)
+        response.stop_reason = "schema_enforcement_failed"
+        return response
+
+    fake.create = cut
+    assert judge.run(cfg, db, source["id"], client=fake) == 0 and len(fake.prompts) == 1
+    assert "schema_enforcement_failed" in db.candidates(source["id"], "error")[0]["reason"] and db.spent_this_month() > 0
+    assert fake.prompts[0]["output_config"]["effort"] == "medium"
+
+
+def test_an_unfinished_facecam_answer_is_paid_for_only_once(cfg, db):
+    source = _transcribed_sample(cfg, db)
+    cam = FakeCam(SAMPLE_CAM)
+    whole = cam.create
+
+    def cut(**kw):
+        response = whole(**kw)
+        response.stop_reason, response.content = "max_tokens", []
+        return response
+
+    cam.create = cut
+    assert facecam.find(cfg, db, source["id"], client=cam)["box"] is None
+    assert "max_tokens" in facecam.find(cfg, db, source["id"], client=cam)["note"] and cam.calls == 1
+
+
+@pytest.mark.parametrize("verdict, picked", [
+    ({"keep": False, "gta": True, "hook": 9, "standalone": 8, "payoff": 9}, True),    # Claude said no, but it scores over 6.5
+    ({"keep": True, "gta": True, "unique": 4, "hook": 4, "standalone": 4, "payoff": 4}, False),    # a yes under 6.5 is ignored
+    ({"keep": True, "gta": True, "unique": 2, "hook": 8, "standalone": 8, "payoff": 8}, True),    # ordinary but well made: still a clip
+    ({"keep": True, "gta": True, "unique": 10, "moment": "clueless", "hook": 4, "standalone": 4, "payoff": 4}, True),  # one-of-a-kind lifts a rough cut
+    ({"keep": True, "gta": False, "hook": 9, "standalone": 9, "payoff": 9}, False),   # not GTA is never a clip
+])
+def test_only_gta_moments_scoring_six_and_a_half_or_more_become_clips(cfg, db, verdict, picked):
+    source = _transcribed_sample(cfg, db)
+    detect.run(cfg, db, source["id"])
+    judge.run(cfg, db, source["id"], client=FakeClaude({**VERDICT, **verdict}))
+    moment = db.candidates(source["id"])[0]
+    assert (moment["status"] == "judged") is picked, moment["score"]
 
 
 def test_judging_stops_before_the_monthly_cap(cfg, db):
     source = _transcribed_sample(cfg, db)
     detect.run(cfg, db, source["id"])
-    db.add_spend("judge", None, "claude-sonnet-5-5", 0, 0, cfg["budget"]["monthly_usd"] - 0.001)
+    db.add_spend("judge", None, "claude-opus-5-6", 0, 0, cfg["budget"]["monthly_usd"] - 0.001)
     fake = FakeClaude(VERDICT)
     with pytest.raises(judge.BudgetExceeded):
         judge.run(cfg, db, source["id"], client=fake)
@@ -242,11 +313,11 @@ def test_the_hub_wing_shows_the_pipeline_and_starts_with_automation_off(cfg, db,
     monkeypatch.setattr(api.subprocess, "Popen", lambda args, **kw: started.append(args) or type("P", (), {"poll": lambda self: None})())
     with TestClient(api.create_app(cfg, run_worker=False)) as client:
         state = client.get("/api/state").json()
-        assert state["disk"]["available_gb"] == 139.0 and state["disk"]["free_gb"] <= state["disk"]["available_gb"] + 1
+        assert state["disk"]["available_gb"] == 139.0 and state["disk"]["free_gb"] > 0  # the first is faked, the second is this Mac's real figure
         assert state["clipper"] and state["channel"] == "GTA 6 Clip Central" and not state["automation"]
-        assert [w["label"] for w in state["workspaces"]] == ["The Athletics Archive", "Game Day Brain", "GTA 6 Clip Central"]
+        assert [w["label"] for w in state["workspaces"]] == ["The Unknown Variable", "Game Day Brain", "Athletics Archive", "GTA 6 Clip Central"]
         stages = {s["id"]: s for s in state["stages"]}
-        assert stages["kept"]["count"] == 1 and stages["posted"]["milestone"] == 5
+        assert stages["kept"]["count"] == 1 and stages["posted"]["milestone"] is None and stages["posted"]["count"] == 0
         assert state["moments"][0]["title"] == VERDICT["title"] and state["moments"][0]["permitted"] is False
         assert client.post("/api/clips/automation", json={"on": True}).json()["automation"]
         assert client.post("/api/clips/record", json={"url": "https://www.twitch.tv/kaicenat"}).json()["recording"] == ["twitch.tv/kaicenat"]
@@ -270,7 +341,7 @@ class FakeCam:
         l, t, r, b = self.box
         text = json.dumps({"facecam": bool(self.box), "overlay": self.overlay, "left": l, "top": t, "right": r, "bottom": b, "note": "camera top right"})
         usage = type("U", (), {"input_tokens": 3000, "output_tokens": 60})()
-        return type("R", (), {"model": "claude-sonnet-5-5", "usage": usage, "content": [type("B", (), {"type": "text", "text": text})()]})()
+        return type("R", (), {"model": "claude-opus-5-6", "stop_reason": "end_turn", "usage": usage, "content": [type("B", (), {"type": "text", "text": text})()]})()
 
 
 def test_the_facecam_box_snaps_onto_the_cameras_border(cfg, db):
@@ -335,6 +406,68 @@ def test_a_fully_clipped_source_goes_to_the_trash_a_week_later(cfg, db, tmp_path
     assert db.source(vod["id"])["trashed_at"] and not db.source(mine["id"])["trashed_at"] and SAMPLE.exists()
 
 
+def _recorded_sample(cfg, db, status="ready"):
+    """The sample as a recorded live stream: 8-second pieces in the clipper's own media folder."""
+    source = db.add_source(key="twitch:p", platform="twitch", kind="live", url="https://twitch.tv/x", title="GTA 6", status=status)
+    out = cfg["paths"]["media"] / "sources" / f"{source['id']:05}" / "live"
+    out.mkdir(parents=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(SAMPLE), "-c", "copy", "-f", "segment", "-segment_time", "8", "-segment_format", "matroska",
+                    "-reset_timestamps", "1", str(out / "seg%05d.mkv")], check=True)
+    ingest.register_finished(db, source, sorted(out.glob("seg*.mkv")), include_last=True)
+    db.set_source(source["id"], facecam=json.dumps({"box": None, "by": "test"}))
+    transcribe.run(cfg, db, source["id"])
+    detect.run(cfg, db, source["id"])
+    judge.run(cfg, db, source["id"], client=FakeClaude(VERDICT))
+    return source
+
+
+def test_a_clipped_stream_is_deleted_keeping_a_window_around_each_pick(cfg, db):
+    cfg["ingest"]["keep_pad_seconds"] = 1
+    source = _recorded_sample(cfg, db)
+    pieces = db.segments(source["id"])
+    pick = db.candidates(source["id"], "judged")[0]
+    assert prune.run(cfg, db, source["id"]) == 0  # the pick isn't edited yet: nothing goes
+    assert all(Path(s["path"]).exists() for s in pieces)
+
+    clip = edit.edit(cfg, db, pick["id"])
+    freed = prune.run(cfg, db, source["id"])
+    assert freed > 0 and not any(Path(s["path"]).exists() for s in pieces)  # deleted, not moved to the Trash
+    assert all(s["pruned_at"] for s in db.segments(source["id"]))
+    kept = db.one("SELECT * FROM keeps WHERE candidate_id = ?", (pick["id"],))
+    assert Path(kept["path"]).exists() and kept["start"] == pytest.approx(pick["start"] - 1) and kept["start"] + kept["duration"] == pytest.approx(pick["end"] + 1)
+    assert abs(ingest.ffprobe_duration(Path(kept["path"])) - kept["duration"]) < 0.3
+    assert transcribe.transcript(db, source["id"]) and db.candidates(source["id"])  # words and moments stay
+    assert prune.run(cfg, db, source["id"]) == 0  # once
+
+    trimmed = edit.trim(cfg, db, pick["id"], end_by=-1)  # still works, from the kept window
+    after = db.one("SELECT * FROM candidates WHERE id = ?", (pick["id"],))
+    assert trimmed["id"] == clip["id"] and abs(trimmed["duration"] - (after["end"] - after["start"])) < 0.05
+    with pytest.raises(ValueError, match="deleted after clipping"):
+        edit.trim(cfg, db, pick["id"], start_by=-3)  # further back than the second that was kept
+    assert db.one("SELECT start, end FROM candidates WHERE id = ?", (pick["id"],)) == {"start": after["start"], "end": after["end"]}  # unchanged
+    assert judge.frame(db, source["id"], 0.5, 256, nearest=True)[:2] == b"\xff\xd8"  # the hub's facecam picture comes from what's left
+    db.set_source(source["id"], facecam=None)
+    assert facecam.find(cfg, db, source["id"], client=FakeCam(SAMPLE_CAM, "avatar"))["box"] == SAMPLE_CAM
+
+    later = __import__("datetime").datetime.now(__import__("datetime").timezone.utc) + __import__("datetime").timedelta(days=8)
+    trash = cfg["paths"]["media"].parent / "Trash"
+    trash.mkdir()
+    assert sweep.run(cfg, db, trash=trash, at=later) == 1 and not Path(kept["path"]).exists()  # the window goes to the Trash a week later
+
+
+def test_a_recording_keeps_its_last_half_hour_and_your_own_files_are_never_deleted(cfg, db):
+    source = _recorded_sample(cfg, db, status="recording")
+    for pick in db.candidates(source["id"], "judged"):
+        edit.edit(cfg, db, pick["id"])
+    assert prune.run(cfg, db, source["id"]) == 0  # all of it is within half an hour of the end, where new peaks can still appear
+    cfg["ingest"]["prune_behind_seconds"] = 0
+    assert prune.run(cfg, db, source["id"]) > 0
+
+    mine = _transcribed_sample(cfg, db)
+    detect.run(cfg, db, mine["id"])
+    assert prune.run(cfg, db, mine["id"]) == 0 and SAMPLE.exists()
+
+
 def test_you_review_trim_and_fix_clips_from_the_hub(cfg, db):
     from fastapi.testclient import TestClient
     from clipper import api
@@ -387,6 +520,40 @@ def test_a_recording_is_clipped_while_it_is_still_going(cfg, db, monkeypatch):
     assert "whatever the game" in fake.prompts[0]["system"] and db.one("SELECT COUNT(*) AS n FROM clips")["n"] == 1
 
 
+def test_one_failed_step_does_not_stop_a_stream_being_clipped(cfg, db, monkeypatch):
+    """Found in a live test (2026-11-17): a clip made by hand while the stream was followed crashed the follow loop,
+    and nothing after it was clipped or deleted. Now the same clip from two processes is one row, and a failed pass is retried."""
+    from clipper.__main__ import follow
+    source = db.add_source(key="twitch:live2", platform="twitch", kind="live", url="https://twitch.tv/x", status="recording", title="GTA 6")
+    db.add_segment(source["id"], 0, SAMPLE, 0, 0, ingest.ffprobe_duration(SAMPLE))
+    db.set_source(source["id"], facecam=json.dumps({"box": None, "by": "test"}))
+    monkeypatch.setattr(judge.anthropic, "Anthropic", lambda: FakeClaude(VERDICT))
+    monkeypatch.setattr("clipper.__main__.time.sleep", lambda s: db.set_source(source["id"], status="ready", duration=db.length(source["id"])))
+    real, calls = edit.run, []
+
+    def flaky(*a, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("ffmpeg fell over")
+        return real(*a, **kw)
+    monkeypatch.setattr(edit, "run", flaky)
+    assert follow(cfg, db, source["id"], None) == 1 and len(calls) == 2  # retried on the next pass
+
+    pick = db.candidates(source["id"], "judged")[0]
+    first = db.one("SELECT * FROM clips WHERE candidate_id = ?", (pick["id"],))
+    lookups = []
+    real_one = db.one
+
+    def stale(sql, args=()):  # the other process looked before this one saved: it sees no clip yet
+        if sql.startswith("SELECT * FROM clips WHERE candidate_id") and not lookups:
+            lookups.append(1)
+            return None
+        return real_one(sql, args)
+    monkeypatch.setattr(db, "one", stale)
+    again = edit.edit(cfg, db, pick["id"])
+    assert again["id"] == first["id"] and db.all("SELECT COUNT(*) AS n FROM clips")[0]["n"] == 1
+
+
 def test_any_recording_shows_as_live_in_the_hub_and_stop_ends_it(cfg, db, tmp_path, monkeypatch):
     """A stand-in streamlink plays the sample in real time; Stop in the hub ends the recording early and keeps what's recorded."""
     import threading
@@ -424,3 +591,84 @@ def test_any_recording_shows_as_live_in_the_hub_and_stop_ends_it(cfg, db, tmp_pa
 def test_secrets_stay_out_of_the_config():
     text = (settings.HERE / "config.toml").read_text().lower()
     assert not any(word in text for word in ("api_key", "secret =", "token =", "password"))
+
+
+def test_the_attention_line_is_a_white_box_of_black_text_with_its_emoji_in_colour(cfg, tmp_path):
+    out = edit.banner(cfg, "Kai was DISAPPOINTED he wasn't ABLE to walk into EVERY building inside GTA 6 DESPITE waiting 13 YEARS... 😳🤯👀", tmp_path / "b.png")
+    img = Image.open(out).convert("RGBA")
+    assert img.width <= cfg["edit"]["width"] * cfg["captions"]["banner_width"]
+    assert img.getpixel((img.width // 2, 4)) == (255, 255, 255, 255)  # the box
+    colours = {px[:3] for px in img.getdata() if px[3] == 255}
+    assert (0, 0, 0) in colours or any(max(c) < 40 for c in colours)  # the text
+    assert any(r > 200 and g > 150 and b < 120 for r, g, b in colours)  # a yellow emoji face, drawn in colour
+
+
+def test_a_clip_carries_claudes_attention_line_across_the_seam(cfg, db):
+    source = _transcribed_sample(cfg, db)
+    detect.run(cfg, db, source["id"])
+    judge.run(cfg, db, source["id"], client=FakeClaude(VERDICT))
+    m = db.candidates(source["id"], "judged")[0]
+    assert m["banner"] == VERDICT["banner"]
+    db.set_source(source["id"], facecam=json.dumps({"box": None, "by": "test"}))  # else editing asks the real Claude for the facecam
+    drawn = []
+    real = edit.banner
+    edit.banner = lambda cfg_, text, out: drawn.append(text) or real(cfg_, text, out)
+    try:
+        clip = edit.edit(cfg, db, m["id"])
+    finally:
+        edit.banner = real
+    assert drawn == [VERDICT["banner"]] and Path(clip["path"]).exists()
+    assert not (cfg["paths"]["media"] / "out" / "work" / f"{m['id']:06}").exists()  # caption frames are cleared once the clip is made
+
+
+def test_once_the_budget_is_spent_unjudged_moments_stop_holding_stream_video(cfg, db):
+    source = _recorded_sample(cfg, db)
+    for pick in db.candidates(source["id"], "judged"):
+        edit.edit(cfg, db, pick["id"])
+    peak = max(c["end"] for c in db.candidates(source["id"])) + 5  # a moment Claude never got to, after the picks
+    db.run("INSERT INTO candidates (source_id, peak, signal, signals, status, created_at) VALUES (?, ?, 2.0, '{}', 'found', '2026-11-18')", (source["id"], peak))
+    held = prune.run(cfg, db, source["id"])
+    left = [s for s in db.segments(source["id"]) if not s["pruned_at"]]
+    assert left  # waiting for Claude
+    db.set_setting("capped_month", __import__("clipper.db", fromlist=["now"]).now()[:7])
+    assert prune.run(cfg, db, source["id"]) > 0
+    assert all(s["pruned_at"] for s in db.segments(source["id"]))
+
+
+def test_a_facecam_fixed_on_one_clip_leaves_the_streams_other_clips_alone(cfg, db):
+    from fastapi.testclient import TestClient
+    from clipper import api
+    source = _recorded_sample(cfg, db)
+    clip = edit.edit(cfg, db, db.candidates(source["id"], "judged")[0]["id"])
+    client = TestClient(api.create_app(cfg, run_worker=False))
+    assert client.get(f"/api/clips/{clip['id']}/frame").content[:2] == b"\xff\xd8"
+    r = client.post(f"/api/clips/{clip['id']}/facecam", json={"box": [0.0, 0.0, 0.3, 0.3]})
+    assert r.status_code == 200, r.text
+    assert client.get(f"/api/clips/{clip['id']}/facecam").json()["box"] == [0.0, 0.0, 0.3, 0.3]
+    assert json.loads(db.source(source["id"])["facecam"])["box"] is None  # the stream's own box is untouched
+    assert db.one("SELECT layout FROM clips WHERE id = ?", (clip["id"],))["layout"] == "stack"
+
+
+def test_a_clip_moves_to_uploaded_and_a_rejected_one_can_be_deleted_for_good(cfg, db):
+    from fastapi.testclient import TestClient
+    from clipper import api
+    source = _recorded_sample(cfg, db)
+    clip = edit.edit(cfg, db, db.candidates(source["id"], "judged")[0]["id"])
+    client = TestClient(api.create_app(cfg, run_worker=False))
+    assert client.delete(f"/api/clips/{clip['id']}").status_code == 409  # only rejected clips can go
+    client.post(f"/api/clips/{clip['id']}/review", json={"decision": "approved"})
+    state = client.post(f"/api/clips/{clip['id']}/review", json={"decision": "uploaded"}).json()
+    assert state["moments"][0]["clip"]["status"] == "uploaded" and next(s for s in state["stages"] if s["id"] == "posted")["count"] == 1
+    client.post(f"/api/clips/{clip['id']}/review", json={"decision": "rejected"})
+    assert client.delete(f"/api/clips/{clip['id']}").status_code == 200
+    assert not Path(clip["path"]).exists() and not db.one("SELECT 1 FROM clips WHERE id = ?", (clip["id"],))
+    assert db.candidates(source["id"])[0]["status"] == "dropped"
+    assert edit.run(cfg, db, source["id"]) == 0  # not made again
+
+
+def test_a_cut_keeps_the_quiet_gameplay_before_the_first_word(cfg):
+    words = [{"word": w, "start": 20.0 + i * 0.4, "end": 20.3 + i * 0.4} for i, w in enumerate("bro what just happened to my car.".split())]
+    start, end = judge.snap(cfg, words, 12.0, 40.0, (0.0, 60.0))
+    assert start == 12.0  # eight quiet seconds of the crash stay in, not cut to "bro"
+    start, _ = judge.snap(cfg, words, 19.5, 40.0, (0.0, 60.0))
+    assert start == pytest.approx(20.0 - cfg["clips"]["lead_seconds"])  # a word just after still pulls the cut onto it

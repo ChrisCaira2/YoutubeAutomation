@@ -57,7 +57,7 @@ def test_the_hub_lists_both_studios_and_a_new_idea_starts_with_its_notes():
     app = create_app(":memory:", run_loop=False)
     with TestClient(app) as client:
         state = client.get("/api/state").json()
-        assert [w["label"] for w in state["workspaces"]] == ["The Athletics Archive", "Game Day Brain", "GTA 6 Clip Central"]
+        assert [w["label"] for w in state["workspaces"]] == ["The Unknown Variable", "Game Day Brain", "Athletics Archive", "GTA 6 Clip Central"]
         assert sum(w["current"] for w in state["workspaces"]) == 1
         job = client.post("/api/ideas", json={"title": "Why cats knock things off tables", "format": "short", "notes": "Playful, science-first"}).json()
         assert job["title"] == "Why cats knock things off tables" and job["format"] == "short" and job["stage"] == "idea"
@@ -71,5 +71,5 @@ def test_the_command_center_can_read_this_macs_load():
     app = create_app(":memory:", run_loop=False)
     with TestClient(app) as client:
         load = client.get("/api/system").json()
-    assert set(load) == {"cpu", "memory", "disk", "disk_free_gb", "image_model"}
+    assert set(load) == {"cpu", "memory", "disk", "disk_free_gb", "image_model", "voice_model", "voice_name", "caption_model"}
     assert 0 <= load["disk"] <= 100 and load["cpu"] is not None

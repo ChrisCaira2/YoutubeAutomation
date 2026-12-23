@@ -52,6 +52,8 @@ def test_approved_job_finishes_and_learns(sr):
 
 
 def test_request_changes_routes_back_with_note(sr):
+    sr.db.set_setting("daily_budget_usd", 10.0)
+    sr.db.set_setting("per_video_budget_usd", 10.0)  # a rewrite at Opus prices can take one video past the usual $2
     job = sr.create_job(1, "long")
     asyncio.run(run_until(sr, lambda: stage(sr, job["id"]) == "awaiting_approval"))
     sr.request_changes(job["id"], "script", "Open on the 100, not the arena")

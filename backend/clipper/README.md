@@ -38,9 +38,14 @@ From the project folder:
 ./run.sh clip candidates --source 1 --all                       # the ranked list, also in media/clips/sources/00001/candidates.json
 ./run.sh clip edit --source 1                                   # picks become vertical clips in media/clips/out
 ./run.sh clip edit --moment 23                                  # or one pick
-./run.sh clip sweep                                             # fully clipped sources from a week ago go to the Trash
+./run.sh clip prune                                             # delete clipped stream video now (it also runs by itself)
+./run.sh clip sweep                                             # kept windows from a week ago go to the Trash
 ./run.sh clip spend
 ```
+
+## Picking
+
+A moment becomes a clip when Claude says keep, **or** when its final score is 5 or more out of 10 (`[judge] pick_score`, the owner's call, 2026-11-17). Either way, a moment that isn't GTA on screen never becomes a clip while `require_gta` is on. Claude says whether it is, for each moment. The score is three quarters Claude's hook, standalone and payoff ratings, and one quarter the signals.
 
 ## Editing
 
@@ -60,7 +65,7 @@ Running `ingest` again with the same video (even under a different link) returns
 - **Chat:** live chat from Twitch and YouTube, and YouTube chat replays, come through chat-downloader. Twitch VODs have no chat: Twitch's public API offers no replay, and the private one the library relied on stopped working. Kick's chat isn't supported either. Sources without chat rely on audio and transcript signals.
 - **Part of a VOD:** `--start 2:31:57 --length 30m` (or a link with `?t=`) downloads only that window, and its chat and clip times still point back into the full VOD.
 - **Going live:** `watch` checks each watched creator every 2 minutes with yt-dlp, so no Twitch developer app is needed. A stream is only recorded when its title mentions a word in `game_keywords`.
-- **Disk:** a recorded hour at 720p is about 1.5 GB. Downloaded and recorded sources move to the Trash 7 days after their last clip, once every pick is edited (`source_trash_days`). Words, moments and clips stay.
+- **Disk:** a recorded hour at 720p is about 1.4 GB, so stream video is deleted as soon as it's clipped (`prune.py`). Once a piece is transcribed, every moment in it judged and every pick edited, the stretch around each pick is saved on its own (`keep_pad_seconds`, 10 s either side) and the piece is deleted for good, not moved to the Trash, which would still fill the disk. While a stream records, its last half hour waits (`prune_behind_seconds`), because new peaks can still appear there. Clips can still be trimmed within the kept window and remade after a facecam fix. Moments Claude passed on lose their video. Words, moments, signals and clips stay. The kept windows go to the Trash 7 days after the last clip (`source_trash_days`). Files you added from this Mac are never touched.
 
 ## Tests
 

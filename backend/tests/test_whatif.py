@@ -1,0 +1,283 @@
+"""What If, the channel that took the Archive's place on 2026-12-22. Run in its own process, since a studio's channel is fixed when it starts."""
+import json
+import os
+import subprocess
+import sys
+import textwrap
+
+import pytest
+from PIL import Image
+
+from studio.db import DB
+from studio.media import cinema
+from studio.topics import CRITERIA, clean_scores, total
+
+
+def inside(code: str, workspace: str = "whatif", mode: str = "live") -> str:
+    env = {k: v for k, v in os.environ.items() if k not in ("STUDIO_DB", "STUDIO_MEDIA_DIR")}
+    done = subprocess.run([sys.executable, "-c", textwrap.dedent(code)], capture_output=True, text=True,
+                          env={**env, "STUDIO_WORKSPACE": workspace, "STUDIO_MODE": mode, "ANTHROPIC_API_KEY": "test"})
+    assert done.returncode == 0, done.stderr[-2000:]
+    return done.stdout
+
+
+def test_it_is_a_faceless_channel_with_its_own_data():
+    out = json.loads(inside("""
+        import json
+        from studio import config as c
+        print(json.dumps([c.CHANNEL_NAME, c.VISUAL_STYLE, c.PROFESSOR_INTRO, str(c.DB_PATH), str(c.MEDIA_DIR), c.PITCH, all((c.STRATEGY_DIR / f).exists() for f in ("persona.md", "channel-strategy.md")), c.PLAYBOOK_FILE.exists()]))
+    """))
+    assert out[:3] == ["The Unknown Variable", "cinematic", False] and out[3].endswith("whatif-live.db") and out[4].endswith("media/whatif")
+    assert "faceless" in out[5] and out[6] and out[7]
+
+
+def test_its_prompts_carry_the_handoff_and_nothing_about_sports():
+    out = inside("""
+        import asyncio
+        from studio.agents import live
+        from studio.db import DB
+        from studio.events import EventBus
+        from studio import artifacts
+        seen = []
+        class Claude:
+            def latest_raw(self, *a): return None
+            async def structured(self, **k):
+                seen.append(k["system"] + k["prompt"]); raise RuntimeError("stop")
+        db = DB(":memory:"); bus = EventBus(db)
+        db.run("INSERT INTO topics (id, series, title) VALUES (1, 'Earth', 'What if it never stopped raining?')")
+        db.run("INSERT INTO jobs (id, topic_id, title, format, series, stage, created_at, updated_at) VALUES (1, 1, 'What if it never stopped raining?', 'long', 'Earth', 'idea', 'x', 'x')")
+        brief = {"promise": "p", "angle": "a", "facts": []}
+        script = {"format": "long", "beats": [{"id": "b01", "narration": "n", "on_screen_text": ""}]}
+        artifacts.latest = lambda db, job, kind: {"brief": brief, "script": script}.get(kind) if want else None
+        class R: task = "t"
+        agent = live.LiveAgent("script", Claude(), lambda: {}, db, bus)
+        job = db.get_job(1)
+        for want, call in [(0, lambda: agent._brief(job, R)), (0, lambda: agent._script(job, R)), (1, lambda: agent.write_shorts(job)), (1, lambda: agent.write_topics({}))]:
+            try: asyncio.run(call())
+            except RuntimeError as e: assert str(e) == "stop", e
+        print("\\n=====\\n".join(seen))
+    """)
+    brief, script, shorts, topics = out.split("\n=====\n")
+    assert "6 to 8 minutes" in brief and "peer-reviewed" in brief
+    assert "900 to 1,200 words" in script and "source_ref null" in script
+    assert "Write 2 YouTube Shorts" in shorts and "30 to 60 seconds" in shorts
+    assert "Curiosity gap" in topics and "What if it never stopped raining?" in topics
+    for word in ("Imhoff", "Professor Sportington", "athletes", "league records", "Olympic", "sports moment"):
+        assert word not in out, word
+
+
+def test_the_wilt_notes_stay_with_the_archive():
+    code = "from studio.config import RECIPE; print('Imhoff' in RECIPE.get('shorts_notes', ''))"
+    assert [inside(code, w).strip() for w in ("archive", "whatif", "slop")] == ["True", "False", "False"]
+
+
+def test_topic_weights_follow_the_handoff():
+    assert [w for _, _, w in CRITERIA] == [25, 20, 20, 15, 10, 5, 5] and sum(w for _, _, w in CRITERIA) == 100
+    assert total(clean_scores({k: 10 for k, _, _ in CRITERIA})) == 100 and total(None) is None
+    assert clean_scores({"curiosity": 14, "demand": -2})["curiosity"] == 10
+
+
+def test_backlog_opens_with_the_pilot_and_every_topic_is_scored():
+    rows = json.loads(inside("""
+        import json
+        from studio import config, topics
+        from studio.db import DB
+        db = DB(":memory:"); topics.sync_topics(db, config.TOPICS_FILE); print(json.dumps(topics.public(db)))
+    """))
+    assert rows[0]["title"] == "What if humans never needed sleep?" and len(rows) == 20
+    assert all(isinstance(r["score"], int) for r in rows)
+
+
+def test_an_older_database_gains_the_scores_column(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.execute("CREATE TABLE topics (id INTEGER PRIMARY KEY, series TEXT NOT NULL, title TEXT NOT NULL, year INTEGER, visuals TEXT, short_spinoff TEXT, status TEXT NOT NULL DEFAULT 'backlog')")
+    old.execute("INSERT INTO topics (id, series, title) VALUES (1, 's', 'kept')")
+    old.commit()
+    assert DB(str(path)).one("SELECT * FROM topics")["scores"] is None
+    assert DB(str(path)).one("SELECT * FROM topics")["title"] == "kept"  # opening it twice is fine
+
+
+@pytest.mark.parametrize("camera", cinema.CAMERAS)
+@pytest.mark.parametrize("close", [False, True])
+@pytest.mark.parametrize("focus", list(cinema.FOCUS))
+def test_the_camera_never_sees_past_the_picture_or_jumps(camera, close, focus):
+    before = None
+    for step in range(0, 20 * 30):
+        zoom, x, y = cinema.view(camera, step / 30, close, focus)
+        half = 0.5 / zoom
+        assert half - 1e-9 <= x <= 1 - half + 1e-9 and half - 1e-9 <= y <= 1 - half + 1e-9
+        if before:
+            assert max(abs(a - b) for a, b in zip(before, (zoom, x, y))) < 0.002
+        before = (zoom, x, y)
+
+
+def test_a_shot_moves_and_draws_in_both_shapes(tmp_path):
+    path = tmp_path / "p.png"
+    Image.effect_noise((1024, 576), 80).convert("RGB").save(path)
+    spec = {"picture": str(path), "camera": "push_in", "seconds": 5.0, "caption": "8 EXTRA HOURS"}
+    first, last = cinema.shot((960, 540), {**spec, "t": 0.0}), cinema.shot((960, 540), {**spec, "t": 1.0})
+    assert first.size == (960, 540) and first.tobytes() != last.tobytes()
+    assert cinema.shot((540, 960), spec).size == (540, 960)
+
+
+def script_and_board(n=8, seconds=5.0):
+    from studio.media import scene_writer  # noqa: F401
+    beats = [{"id": f"b{i}", "narration": "The city keeps going all night long.", "on_screen_text": "", "visual_intent": "a city"} for i in range(n)]
+    return {"format": "long", "beats": beats}, {"frames": [{"beat_id": b["id"], "duration": seconds, "spec": {"say": b["narration"]}} for b in beats]}
+
+
+SCENE = "a tiny night city with warm lit windows and empty blue streets, one delivery cart crossing a bridge"
+
+
+def shots(kinds, **extra):
+    return [{"id": f"s{i:03}", "kind": k, "scene": SCENE if k == "picture" else "", "camera": "push_in", "focus": "left", "caption": "", **extra} for i, k in enumerate(kinds, 1)]
+
+
+def test_recuts_reuse_the_picture_in_a_new_framing_and_never_run_on():
+    from studio.media import scene_writer
+    script, board = script_and_board(5)
+    made, rejected = scene_writer.apply(script, {"facts": []}, board, shots(["picture", "recut", "recut", "recut", "picture"]))
+    specs = [f["spec"] for f in made["frames"]]
+    assert specs[1]["scene"] == specs[0]["scene"] and specs[1]["close"] and specs[1]["focus"] != specs[2]["focus"]
+    assert all(f["mode"] == "shot" for f in made["frames"]) and not rejected
+
+
+def test_a_bad_scene_is_never_drawn():
+    from studio.media import scene_writer
+    script, board = script_and_board(2)
+    given = shots(["picture", "picture"])
+    given[1]["scene"] = "a crowded arena hosting the Super Bowl with thousands of people cheering under lights"
+    made, rejected = scene_writer.apply(script, {"facts": []}, board, given)
+    assert len(rejected) == 1 and made["frames"][1]["spec"]["scene"] == SCENE
+
+
+def test_a_blink_of_a_shot_keeps_the_camera_going():
+    from studio.media import scene_writer
+    script, board = script_and_board(2, seconds=0.8)
+    made, _ = scene_writer.apply(script, {"facts": []}, board, shots(["picture", "picture"]))
+    assert made["frames"][1]["motion"] == "hold" and made["frames"][1]["spec"]["scene"] == made["frames"][0]["spec"]["scene"]
+
+
+def test_pictures_stay_inside_the_handoffs_allowance():
+    from studio.media import scene_writer
+    script, board = script_and_board(90)
+    made, _ = scene_writer.apply(script, {"facts": []}, board, shots(["picture"] * 90))
+    assert sum(not f["spec"]["close"] for f in made["frames"]) <= 48
+    assert scene_writer.picture_target(85, "long") == 40
+
+
+def test_storyboard_output_stays_inside_its_reserve():
+    from studio.media import scene_writer, sketch_writer
+    assert 25_000 * 20 / 1e6 <= scene_writer.RESERVE_USD and 24_000 * 20 / 1e6 <= sketch_writer.RESERVE_USD
+
+
+def test_a_real_preview_renders_and_passes_video_checks(tmp_path):
+    """Pictures already drawn, a fake voice: the whole cinematic render, start to finish."""
+    out = inside(f"""
+        import json, wave
+        from pathlib import Path
+        import numpy as np, soundfile as sf
+        from PIL import Image
+        from studio.media import produce, scene_writer, sketch, motion, voice, captions, qa
+        folder = Path({str(tmp_path)!r})
+        def speak(text, wav, name):
+            n = int(24000 * len(text.split()) / 2.5); wav.parent.mkdir(parents=True, exist_ok=True)
+            sf.write(wav, (np.sin(np.arange(n) / 9) * 0.3).astype("float32"), 24000)
+        voice.speak = speak
+        def transcribe(path, text):
+            total = sf.info(path).duration; w = text.split(); step = total / len(w)
+            return [{{"word": x, "start": i * step, "end": (i + 1) * step}} for i, x in enumerate(w)]
+        captions.transcribe = transcribe
+        beats = [{{"id": f"b{{i}}", "narration": "The city keeps going all night long because nobody ever has to stop. " * 1, "on_screen_text": "", "visual_intent": "a city", "est_seconds": 5.2}} for i in range(4)]
+        script = {{"format": "short", "beats": beats}}
+        board = scene_writer.plan(script, "What if?")
+        given = [{{"id": f"s{{i:03}}", "kind": "picture" if i % 2 else "recut", "scene": f"a tiny night city number {{'x' * i}} with warm windows and empty streets", "camera": "pan_left", "focus": "left", "caption": ""}} for i in range(1, len(board["frames"]) + 1)]
+        board, _ = scene_writer.apply(script, {{"facts": []}}, board, given)
+        board = motion.plan(sketch.attach_pictures(board, folder, "short"))
+        for i, job in enumerate(sketch.missing(board)):
+            Path(job["out"]).parent.mkdir(exist_ok=True); Image.effect_noise((576, 1024), 20 + i).convert("RGB").save(job["out"])
+        made = produce.render_video(script, board, folder)
+        report = qa.review("short", Path(made["render"]["path"]), "preview", made["timeline"], made["words"], script, made["asset_manifest"])
+        print(json.dumps([made["render"], report]))
+    """)
+    render, report = json.loads(out.strip().splitlines()[-1])
+    assert (render["width"], render["height"]) == (540, 960)
+    assert report["passed"], report["fixes"]
+
+
+def test_competitor_winners_beat_their_own_channel(monkeypatch):
+    from research import radar, youtube
+    videos = {"big": [100, 100, 100, 100, 100, 350], "small": [10, 10, 10, 10, 10, 20]}
+    name = lambda url: url.split("@")[1]  # noqa: E731
+    monkeypatch.setattr(youtube, "channel_videos", lambda url, shorts=False, limit=30: [{"id": f"{name(url)}{i}", "title": "t", "url": "u", "views": v} for i, v in enumerate(videos[name(url)])])
+    found = radar.scan({"Big": "big", "Small": "small", "Gone": "gone"})
+    assert [(w["channel"], w["ratio"]) for w in found["winners"]] == [("Big", 3.5)]
+    assert found["channels"][2]["error"]  # one unreadable channel never stops the rest
+
+
+def test_the_hub_api_offers_scores_radar_and_every_channel(tmp_path):
+    out = json.loads(inside(f"""
+        import json
+        from pathlib import Path
+        from studio import config
+        config.ROOT = Path({str(tmp_path)!r})
+        from fastapi.testclient import TestClient
+        from studio.api import create_app
+        with TestClient(create_app(":memory:", run_loop=False)) as c:
+            s = c.get("/api/state").json()
+            print(json.dumps([s["features"], c.get("/api/radar").json(), len(c.get("/api/topics/criteria").json()), c.get("/api/wings").json()]))
+    """))
+    voices = [v["id"] for v in out[0].pop("voices")]
+    assert voices[0] == "eleven_brian" and "am_michael" in voices
+    assert out[0] == {"topic_scores": True, "radar": True, "shorts": 2} and out[1]["found"] is None and out[2] == 7
+    here = next(w for w in out[3] if w["current"])
+    assert here["id"] == "whatif" and here["online"] and here["waiting"] == 0
+
+
+def test_new_topics_are_scored_by_code_and_a_script_check_leaves_the_decision_to_the_owner():
+    out = json.loads(inside("""
+        import asyncio, json
+        from studio import api, artifacts
+        from studio.agents.base import Outcome
+        class Claude:
+            async def structured(self, **k):
+                class R: data = {"topics": [{"title": "What if clouds were solid?", "series": "Earth", "visuals": "v", "scores": {c: 9 for c in ("curiosity","demand","thumbnail","escalation","originality","research","production")}}]}
+                return R
+        sr = api.build(":memory:", mode="live", claude=Claude())
+        async def go():
+            sr.new_topics({}); await sr.inflight[0]
+            job = sr.create_job(1, "long"); sr.db.update_job(job["id"], stage="scripted")
+            report = {"gate": "script", "passed": False, "checks": [{"name": "Facts", "passed": False, "note": "n"}], "fixes": ["fix this"]}
+            async def run(job, route): return Outcome(passed=False, artifacts={"qa_report": report}, note="fix this")
+            sr.agents["qa"].run = run
+            sr.check_script(job["id"]); await sr.inflight[job["id"]]
+            return sr.db.get_job(job["id"])
+        job = asyncio.run(go())
+        from studio.topics import public
+        print(json.dumps([public(sr.db)[-1], job]))
+    """))
+    assert out[0]["title"] == "What if clouds were solid?" and out[0]["score"] == 90 and out[0]["status"] == "backlog"
+    assert out[1]["stage"] == "scripted" and out[1]["status"] == "active" and "fix this" in out[1]["note"]
+
+
+def test_a_lost_database_is_never_replaced_with_an_empty_one(tmp_path):
+    from clipper.db import DB as ClipsDB
+    for make, name in ((lambda p: DB(str(p)), "studio.db"), (ClipsDB, "clips.db")):
+        wal = tmp_path / f"{name}-wal"
+        wal.write_bytes(b"what is left of the data")
+        with pytest.raises(RuntimeError, match="was lost"):
+            make(tmp_path / name)
+        assert wal.read_bytes() == b"what is left of the data" and not (tmp_path / name).exists()
+
+
+def test_the_image_model_counts_only_with_its_weights(tmp_path, monkeypatch):
+    from studio.media import sketch
+    monkeypatch.setattr(sketch, "MODEL_DIR", tmp_path)
+    for part in ("transformer", "text_encoder", "text_encoder_2", "vae"):
+        (tmp_path / part).mkdir()
+    assert not sketch.installed()
+    for part in ("transformer", "text_encoder", "text_encoder_2", "vae"):
+        (tmp_path / part / "0.safetensors").touch()
+    assert sketch.installed()

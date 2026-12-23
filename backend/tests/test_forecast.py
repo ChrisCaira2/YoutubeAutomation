@@ -22,7 +22,7 @@ def test_every_range_is_ordered(fmt):
 
 def test_research_forecast_covers_the_deeper_setup():
     r = row("brief")
-    assert 0.25 <= r["expected"] <= 0.45  # job #7 cost $0.16 with three searches and reads; this setup has five and six
+    assert 0.45 <= r["expected"] <= 0.9  # job #7 cost $0.16 on Sonnet with three searches and reads; this is Opus with five and six
     assert r["low"] < r["expected"] < r["high"]
 
 

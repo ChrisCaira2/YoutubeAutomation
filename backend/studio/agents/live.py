@@ -4,26 +4,29 @@ Each agent is a separate Claude task with its own system prompt. QA never sees
 the drafting conversation, only the brief and the finished script.
 """
 import asyncio
+import copy
 import json
 from pathlib import Path
 
 from .. import artifacts
-from ..config import CHANNEL_NAME, HOST_NAME, MEDIA_DIR, PITCH, PLAYBOOK_FILE, RECIPE, STRATEGY_DIR, VISUAL_RULES, VISUAL_STYLE
+from ..config import CHANNEL_NAME, HOST_NAME, MEDIA_DIR, PITCH, PLAYBOOK_FILE, PICTURE_LED, RECIPE, RESEARCH_SCAN, STRATEGY_DIR, VISUAL_RULES, VISUAL_STYLE
 from ..llm import MODEL_RESEARCH, Claude
 from ..media.storyboard import numbers_in
 from ..pipeline import Route
+from ..topics import CRITERIA, clean_scores
 from .base import Agent, Outcome
 
 # Worst-case spend reserved before each call (checked against the daily and per-video caps).
-# Research (Sonnet 5.5): up to 5 searches + 6 page reads + 14k output, priced as if nothing caches.
-# Script: ~11k input + up to 20k output on Opus 5.5 at low effort (high and medium spent 24k and 32k and still ran out).
-# Script finish: ~12k input + up to 12k output on Opus 5.5 at low effort.
-# Narration pass: ~13k input + up to 10k output on Opus 5.5 at low effort.
-# Package: ~8k input + up to 5k output on Sonnet 5.5 at low effort.
-# Shorts: ~10k input + up to 7k output on Opus 5.5 at low effort, for all three together.
-RESERVE = {"brief": 0.70, "script": 0.60, "script_finish": 0.30, "narration": 0.30, "package": 0.08, "shorts": 0.20, "qa_report": 0.35}
+# Every call is on Opus 5.6 (the owner, 2026-12-22).
+# Research: up to 5 searches + 6 page reads + 14k output, priced as if nothing caches.
+# Script: ~11k input + up to 20k output at low effort (high and medium spent 24k and 32k and still ran out).
+# Script finish: ~12k input + up to 12k output at low effort.
+# Narration pass: ~13k input + up to 10k output at low effort.
+# Package: ~8k input + up to 5k output at low effort.
+# Shorts: ~10k input + up to 7k output at low effort, for all three together.
+RESERVE = {"brief": 1.20, "script": 0.60, "script_finish": 0.30, "narration": 0.30, "package": 0.16, "shorts": 0.20, "qa_report": 0.35, "topics": 0.25}
 MIN_RECOVERED_BEATS = 3
-NARRATION_WORDS = (1450, 1650)  # about 10 to 11 minutes as the voice actually reads it
+NARRATION_WORDS = RECIPE.get("narration_words", (1450, 1650))  # about 10 to 11 minutes as the voice actually reads it
 NARRATION_SCHEMA = {
     "type": "object",
     "properties": {
@@ -69,6 +72,31 @@ def _persona() -> str:
 
 def _schema(kind: str) -> dict:
     return json.loads((artifacts.SCHEMA_DIR / f"{kind}.json").read_text())
+
+
+def market_scan(job: dict) -> dict:
+    """What's working on YouTube for this video, from free reads (backend/research), saved beside the job so packaging
+    reads the same scan. Never blocks a video: on any failure the brief is written without it."""
+    path = MEDIA_DIR / f"job-{job['id']}" / "market.json"
+    if path.exists():
+        return json.loads(path.read_text())
+    if not RESEARCH_SCAN:
+        return {}
+    from research import scan
+
+    try:
+        found = scan.scan([job["title"]], RECIPE["niche_searches"], log=None)
+    except Exception:
+        return {}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(found))
+    return found
+
+
+def market_notes(found: dict) -> str:
+    from research import scan
+
+    return scan.notes(found) if found else "Not available for this video."
 
 
 def _compact(data: dict) -> str:
@@ -119,8 +147,9 @@ def complete_beats(text: str) -> tuple[list[dict], str]:
     return beats, text[last_end:].lstrip(",").strip()
 
 
-SHORTS_WANTED = 3
-SHORT_SECONDS = (20, 45)
+SHORTS_WANTED = RECIPE.get("shorts_wanted", 3)
+SHORT_SECONDS = RECIPE.get("short_seconds", (20, 45))
+LONG_SECONDS = RECIPE.get("long_seconds", (480, 600))
 SHORTS_SCHEMA = {
     "type": "object",
     "properties": {
@@ -168,7 +197,7 @@ PACKAGE_SCHEMA = {
                 "properties": {
                     "angle": {"enum": ["curiosity", "myth_bust", "story"]},
                     "title": {"type": "string", "minLength": 1},
-                    "layout": {"enum": ["number", "versus", "silhouette", "sketch"]},
+                    "layout": {"enum": ["number", "versus", "silhouette", "sketch", "cinematic"]},
                     "big": {"type": "string", "minLength": 1},
                     "small": {"type": "string"},
                     "headline": {"type": "string", "minLength": 1},
@@ -201,7 +230,24 @@ SKETCH_DISCLOSURE = {
     "required": False,
     "reason": "The pictures are AI-made but plainly drawn sketches, not realistic, and show no real person. Tick \"made with AI\" at upload anyway, as the model channel does.",
 }
+CINEMATIC_DISCLOSURE = {
+    "required": False,
+    "reason": "The pictures are AI-made but plainly stylized 3D illustrations, not realistic, and show no real person. Tick \"made with AI\" at upload anyway.",
+}
+# Cinematic packages also describe a picture for each thumbnail, drawn on its own, and two spare titles (five to choose from).
+CINEMATIC_PACKAGE_SCHEMA = copy.deepcopy(PACKAGE_SCHEMA)
+CINEMATIC_PACKAGE_SCHEMA["properties"]["options"]["items"]["properties"]["scene"] = {"type": "string"}
+CINEMATIC_PACKAGE_SCHEMA["properties"]["options"]["items"]["required"].append("scene")
+CINEMATIC_PACKAGE_SCHEMA["properties"]["alternate_titles"] = {"type": "array", "items": {"type": "string", "minLength": 1}}
+CINEMATIC_PACKAGE_SCHEMA["required"].append("alternate_titles")
 SKETCH_NOTE = "Illustrations made with AI (FLUX.1). Narration by a synthetic voice."
+CINEMATIC_OPTIONS = """- options: exactly 3, one per angle (curiosity, myth_bust, story). They must differ in promise or emotion, not be three wordings of one idea. Start from the brief's package_concepts where they're good.
+- layout: "cinematic" for all three: one full-screen picture with a few huge words over its left side.
+- headline: the thumbnail's words, 1 to 4, adding to the title rather than repeating it, like "DAY 3" or "NO ONE LEFT".
+- big: the one word of the headline that gets the accent color. small: an empty string.
+- scene: 20 to 40 words describing the thumbnail's picture, drawn just for it. One impossible, instantly readable image with a single large subject on the right half and simple dark space on the left. No real person, logo, writing, screen or sign.
+- alternate_titles: 2 more titles on different shapes, so the owner has five to choose from.
+- chapters: 4 to 7, each with the beat_id where it starts (the first is the first beat) and a plain title of 40 characters or fewer."""
 MAX_TITLE = 100
 MAX_DESCRIPTION = 5000
 MAX_TAG_CHARS = 500
@@ -253,7 +299,7 @@ def full_description(body: str, chapters: list[dict], brief: dict, credits: str)
 
 def thumbnail_pictures(board: dict) -> list[str]:
     """Drawings for the sketch thumbnails: the mascot first, since he's the viewer, then the numbered items' pictures. Three different ones."""
-    found = [f["spec"] for f in board["frames"] if f["mode"] in ("picture", "item") and f["spec"].get("picture")]
+    found = [f["spec"] for f in board["frames"] if f["mode"] in ("picture", "item", "shot") and f["spec"].get("picture")]
     ranked = [s["picture"] for s in found if s.get("mascot")] + [s["picture"] for s in found if not s.get("mascot")]
     return list(dict.fromkeys(p for p in ranked if Path(p).exists()))[:3]
 
@@ -300,6 +346,19 @@ def _timed(script: dict) -> dict:
     return script
 
 
+TOPICS_WANTED = 8
+TOPICS_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["topics"],
+    "properties": {"topics": {"type": "array", "minItems": 1, "items": {
+        "type": "object", "additionalProperties": False, "required": ["title", "series", "visuals", "scores"],
+        "properties": {
+            "title": {"type": "string", "minLength": 1}, "series": {"type": "string", "minLength": 1}, "visuals": {"type": "string", "minLength": 1},
+            "scores": {"type": "object", "additionalProperties": False, "required": [k for k, _, _ in CRITERIA],
+                       "properties": {k: {"type": "integer"} for k, _, _ in CRITERIA}},
+        }}}},
+}
+
+
 class LiveAgent(Agent):
     def __init__(self, name: str, claude: Claude, settings_fn, *args, **kwargs):
         self.name = name
@@ -320,8 +379,10 @@ class LiveAgent(Agent):
 
     async def _brief(self, job: dict, route: Route) -> Outcome:
         topic = self.db.one("SELECT * FROM topics WHERE id = ?", (job["topic_id"],))
-        self.begin(job, route.task, 2)
-        self.mark(job, f"Searching the web and reading sources on “{job['title']}”", 0)
+        self.begin(job, route.task, 3)
+        self.mark(job, "Reading what's working on YouTube for this topic (free)", 0)
+        market = await asyncio.to_thread(market_scan, job)
+        self.mark(job, f"Searching the web and reading sources on “{job['title']}”", 1)
         earlier = artifacts.latest(self.db, job["id"], "brief")
         redo = f"""
 
@@ -340,34 +401,38 @@ Channel strategy:
 
 Playbook rules you must follow (confidence in brackets):
 {_playbook({"policy", "packaging", "algorithm", "niche"})}"""
-        look = (f"{RECIPE['look']}." if VISUAL_STYLE == "sketch" else
+        look = (f"{RECIPE['look']}." if PICTURE_LED else
                 f"""{RECIPE['look']}. team: who the colors belong to. primary and secondary: their real colors as hex codes. highlight: a third color from their identity for emphasized words, or the same as secondary. opponent, opponent_primary and opponent_secondary: the other side in this moment and their real colors, so the cartoon players on both teams wear the right colors. background: "light" or "dark", whichever is truer to that team's look. texture: plain, pinstripes or diagonal; use pinstripes only for a team known for them. The team's colors must be unmistakable to a fan. font: condensed, slab, din or futura, suiting the era.{last_look}""")
         prompt = f"""Research this {RECIPE['subject']} and write the Video Brief.
 
 {RECIPE['subject'].capitalize()}: {job['title']}
 Year: {topic.get('year') or 'unknown'}
 Series: {job['series']}
-Format: {"long-form video, 8 to 12 minutes, 16:9" if job['format'] == 'long' else "YouTube Short, 20 to 45 seconds, 9:16"}
+Format: {RECIPE.get("long_label", "long-form video, 8 to 12 minutes, 16:9") if job['format'] == 'long' else RECIPE.get("short_label", "YouTube Short, 20 to 45 seconds, 9:16")}
 Visual ideas from the backlog: {topic.get('visuals') or 'none'}
 {f"Notes from the channel owner: {job['note']}" if job.get('note') else ''}{redo}
 
+What's working on YouTube now (a free read of public YouTube data; numbers are real, links are real):
+{market_notes(market)}
+
 How to research:
-- Search the web, then open (fetch) the pages you rely on. Prefer primary and reference sources: official league, Olympic or governing-body records, Sports-Reference sites, contemporary newspaper archives, the Library of Congress, and respected histories. A search snippet alone is not a source.
-- You have 5 searches and 6 page reads, so choose them well. Don't open YouTube pages; name competing videos from search results only.
+- Search the web, then open (fetch) the pages you rely on. Prefer primary and reference sources: {RECIPE.get("sources", "official league, Olympic or governing-body records, Sports-Reference sites, contemporary newspaper archives, the Library of Congress, and respected histories")}. A search snippet alone is not a source.
+- You have 5 searches and 6 page reads, so choose them well. Don't open YouTube pages: the YouTube read above is your view of YouTube.
 - Use several different sources: facts from at least 4 different sites, and no more than a third resting on any one page. No more than a third may rest on Wikipedia alone; check key numbers against a specialist or primary source.
 - Give 12 to 18 facts. Each is one specific, checkable claim (names, dates, scores, numbers) with the URL and title of a page you actually opened. Never invent or estimate a number. If sources disagree, say so inside the claim.
 - Include a widely repeated myth or misconception only if a page you opened shows people really believe it. Never assume one to make a better hook.
-- Include the data behind charts: series of comparable numbers such as totals by month, quarter or round, year-by-year figures, and how rivals or the league compared.
+- {RECIPE.get("data", "Include the data behind charts: series of comparable numbers such as totals by month, quarter or round, year-by-year figures, and how rivals or the league compared.")}
 {RECIPE['research']}
 - The script can only be as insightful as your facts, so don't stop at the numbers. Include facts that explain why this happened: conditions, strategy, rule or era differences, what the competition was doing, how people reacted at the time, and what changed afterward.
 
 Then:
 - audience, promise and angle: specific to this {RECIPE['subject']}, honest, and true to the channel strategy.
-- competitors: 2 to 4 existing YouTube videos about this {RECIPE['subject']} you found, with URL if known and how our video will differ.
-- hooks: 5 candidate opening lines of different types (myth-bust, surprising number, story teaser, open question, counterintuitive claim). Each must be provable by the facts.
+- competitors: 2 to 4 existing YouTube videos about this {RECIPE['subject']}, taken from the YouTube read above with their links where it has them, and how our video will differ. Prefer ones that beat their channel's normal: they show what this audience wants.
+- If viewers above ask for something no video gives them (a player nobody credits, a question left open), make it part of the angle when the facts support it.
+- hooks: 5 candidate opening lines of different types (myth-bust, surprising number, story teaser, open question, counterintuitive claim). Each must be provable by the facts. Learn from how the winning openings above start (how fast they reach a number, a question or stakes), but never copy one.
 - look: {look}
 - pronunciations: for every person or place name that a text-to-speech voice could get wrong, the name and a respelling that says it the way the person is really known, using plain letters with no hyphens (Gehrig is "Gairig", Koenig is "Kaynig"). Use an empty list if there are none.
-- package_concepts: 3 meaningfully different title + thumbnail ideas. Titles of 100 characters or fewer, honest about the payoff. Thumbnails follow the channel rule: {RECIPE['thumbnail_rule']}."""
+- package_concepts: 3 meaningfully different title + thumbnail ideas. Titles of 100 characters or fewer, honest about the payoff. Build at least two on the shape of a winning title above, with its slots filled for this {RECIPE['subject']} (for example "The Biggest Upset in NHL History" is "The Biggest [Upset] in [League] History"); never copy a title. Thumbnails follow the channel rule: {RECIPE['thumbnail_rule']}."""
         schema = _schema("brief")
         schema["required"] = [*schema["required"], "look", "pronunciations"]  # new briefs must have them; older ones stay valid without
         result = await self.claude.structured(
@@ -375,9 +440,40 @@ Then:
             schema=schema, reserve_usd=RESERVE["brief"], effort="medium", max_tokens=14000,
             web=True, max_searches=5, max_fetches=6, kind="brief", model=MODEL_RESEARCH,
         )
-        self.mark(job, f"Brief written: {len(result.data.get('facts', []))} sourced facts from {result.searches} searches (${result.cost_usd:.2f}).", 2)
+        self.mark(job, f"Brief written: {len(result.data.get('facts', []))} sourced facts from {result.searches} searches (${result.cost_usd:.2f}).", 3)
         # On a redo, the notes stay with the job, so the Script agent gets them too.
         return Outcome(artifacts={"brief": result.data}, note=job.get("note") if earlier else None)
+
+    async def write_topics(self, radar: dict) -> list[dict]:
+        """New scored ideas for the backlog, in one call. Claude scores each criterion; code works out the total."""
+        self.status = "working"
+        self.task = "Thinking up new topics"
+        self.push()
+        have = [t["title"] for t in self.db.all("SELECT title FROM topics ORDER BY id")]
+        series = sorted({t["series"] for t in self.db.all("SELECT series FROM topics")})
+        proven = "\n".join(f"- \"{v['title']}\" by {v['channel']}: {v['ratio']}x its channel's normal, {v['views']:,} views" for v in radar.get("winners", [])[:15])
+        prompt = f"""Think up {TOPICS_WANTED} new {RECIPE['subject']} ideas for {CHANNEL_NAME}.
+
+Already in the backlog or made (don't repeat these or their premises):
+{chr(10).join('- ' + t for t in have)}
+
+Videos beating their own channel's normal views right now (a free public read, real numbers):
+{proven or 'Not available. Score proven demand cautiously.'}
+
+For each idea:
+- title: one clear question a stranger can picture at once, under 70 characters. An original premise: learn from what wins above, never copy it.
+- series: one of {', '.join(series)}.
+- visuals: two or three striking scenes, in under 20 words.
+- scores: 0 to 10 for each criterion. Be a harsh judge, and use the whole scale: most ideas have a real weakness.
+{chr(10).join(f"  - {key}: {label}" for key, label, _ in CRITERIA)}
+Aim for ideas you would honestly score 8 or more on most of them."""
+        result = await self.claude.structured(
+            agent=self.name, job={"id": 0, "title": "New topics"}, settings=self.settings_fn(), prompt=prompt,
+            system=f"You find video ideas for {CHANNEL_NAME}, {PITCH}.\n\nChannel strategy:\n{_strategy()}",
+            schema=TOPICS_SCHEMA, reserve_usd=RESERVE["topics"], effort="medium", max_tokens=8000, kind="topics",
+        )
+        known = {t.lower() for t in have}
+        return [{**t, "scores": clean_scores(t["scores"])} for t in result.data["topics"][:TOPICS_WANTED] if t["title"].strip().lower() not in known]
 
     # Script -----------------------------------------------------------------------
 
@@ -397,7 +493,7 @@ Then:
 
         self.begin(job, route.task, 2)
         self.mark(job, "Drafting the script beat by beat" + (" (revision)" if previous and job.get("note") else ""), 0)
-        target = "1,400 to 1,700 words of narration, which runs about 10 to 12 minutes" if long else "20 to 45 seconds"
+        target = RECIPE.get("long_target", "1,400 to 1,700 words of narration, which runs about 10 to 12 minutes") if long else f"{SHORT_SECONDS[0]} to {SHORT_SECONDS[1]} seconds"
         revision = ""
         if previous and job.get("note"):
             revision = f"""
@@ -415,7 +511,7 @@ Video Brief (your only source of facts):
 
 Requirements:
 - Length: {target}. Earn that length with substance from the brief, never padding. Narration runs at about 150 words per minute; set each beat's est_seconds to its word count divided by 2.5, and target_seconds to the total.
-- Beats: {"18 to 35 beats, none longer than about 40 seconds" if long else "4 to 8 beats, each 3 to 8 seconds"}. Each beat is one visual moment.
+- Beats: {RECIPE.get("long_beats", "18 to 35 beats, none longer than about 40 seconds") if long else "4 to 8 beats, each 3 to 8 seconds"}. Each beat is one visual moment.
 - {RECIPE['shape'] if long else "The first beat is the payoff or the strangest fact, readable as on-screen text on its own. The last line connects back to the first frame so it loops. One standalone idea."}
 - retention_purpose: label each beat honestly (hook, loop_opened, loop_closed, pattern_interrupt, payoff, context, bridge).
 - source_ref: for every beat that states a fact, the 1-based number of the supporting fact in the brief's facts list. Use null only for beats with no factual claim. Do not state any fact that is not in the brief.
@@ -447,13 +543,13 @@ Host persona:
 Retention playbook (follow it; confidence in brackets):
 {_playbook({"long-form" if long else "shorts", "algorithm", "niche"})}
 
-Voice: {RECIPE['voice']}. Write how someone actually talks when explaining something they love. Mix longer connected sentences with the occasional short one for punch, join related facts with words like because, but, so and which, and use contractions. A synthetic voice reads the narration, and it goes flat on fragments, so avoid strings of clipped phrases like "Free throws: 28 made, 32 attempted." Concrete numbers, no filler, no greetings, never "hey guys", never "in this video". Respectful to athletes. No gambling promotion."""
+Voice: {RECIPE['voice']}. Write how someone actually talks when explaining something they love. Mix longer connected sentences with the occasional short one for punch, join related facts with words like because, but, so and which, and use contractions. A synthetic voice reads the narration, and it goes flat on fragments, so avoid strings of clipped phrases like "Free throws: 28 made, 32 attempted." Concrete numbers, no filler, no greetings, never "hey guys", never "in this video". {RECIPE.get("conduct", "Respectful to athletes. No gambling promotion.")}"""
 
     async def _finish_script(self, job: dict, route: Route, brief: dict, beats: list[dict], unfinished: str, system: str) -> Outcome:
         """Write only the beats after a cut-off point, at low effort, and merge them in."""
         long = job["format"] == "long"
         so_far = sum(_words(b["narration"]) for b in beats) / WORDS_PER_SECOND
-        lo, hi = (480, 600) if long else (20, 45)
+        lo, hi = LONG_SECONDS if long else SHORT_SECONDS
         need_lo, need_hi = max(int(lo - so_far), 30), max(int(hi - so_far), 60)
         self.begin(job, "Finishing the script from recovered beats", 2)
         self.mark(job, f"Reusing {len(beats)} paid-for beats (about {so_far / 60:.1f} min); writing only the ending", 0)
@@ -475,7 +571,7 @@ Video Brief (your only source of facts):
 
 Write ONLY the remaining beats, continuing straight after {last_id}:
 - About {need_lo} to {need_hi} more seconds of narration (150 words per minute), so the whole video lands at {lo // 60} to {hi // 60} minutes. Usually 4 to 9 beats.
-- Deliver the climax, close every open loop, give the aftermath and why it still matters, and {"end with a specific bridge to another big sports moment, not a subscribe plea" if long else "end on a line that loops back to the first frame"}.
+- Deliver the climax, close every open loop, give the aftermath and why it still matters, and {RECIPE.get("bridge", "end with a specific bridge to another big sports moment, not a subscribe plea") if long else "end on a line that loops back to the first frame"}.
 - Same rules as the finished beats: honest retention_purpose labels, source_ref = 1-based brief fact number for every factual claim (null only for no claim), no fact outside the brief, on_screen_text of 8 words or fewer, visual_intent following the channel's visual rules (no AI likeness of real people, no logos, no broadcast footage).
 - originality_statement and self_check cover the whole script, finished beats included.
 Keep your planning short: the beats are the deliverable."""
@@ -547,7 +643,7 @@ Return only the beats whose narration changed, each with its id and its full new
         return expanded, summary
 
     async def write_shorts(self, job: dict) -> list[dict]:
-        """Three Shorts from one finished long-form, in one call: research is reused and they can't all pick the same idea."""
+        """Standalone Shorts from one finished long-form, in one call: research is reused and they can't all pick the same idea."""
         brief = artifacts.latest(self.db, job["id"], "brief")
         script = artifacts.latest(self.db, job["id"], "script")
         lo, hi = SHORT_SECONDS
@@ -566,20 +662,14 @@ The long-form narration, for wording and analysis you can reuse:
 Requirements for each Short:
 - A complete, standalone idea for someone who has never seen the long video. Never say "part 2", "in the full video" or "as we saw".
 - The {SHORTS_WANTED} must be built on different ideas and different numbers, with no overlap in their hooks.
-- {lo} to {hi} seconds: {int(lo * WORDS_PER_SECOND) + 10} to {int(hi * WORDS_PER_SECOND) - 5} words of narration at 150 words per minute, in 4 to 8 beats of 3 to 8 seconds each.
+- {lo} to {hi} seconds: {int(lo * WORDS_PER_SECOND) + 10} to {int(hi * WORDS_PER_SECOND) - 5} words of narration at 150 words per minute, in {"6 to 12" if hi > 45 else "4 to 8"} beats of 3 to 8 seconds each.
 - The first beat is the payoff or the strangest fact, and its on_screen_text must work alone. No greeting, no channel name.
 - The last line connects back to the first frame, so the Short replays naturally.
 - The audience is intelligent. Never say arithmetic they can do themselves: no "60 home runs, up from 47, that's 13 more". Give them what the numbers can't: why it happened, what made it possible or hard, what people at the time missed, what it changed, what a number hides. Interpretation is welcome when it's clearly your reading of the facts; new facts are not.
 - Say each thing once. Never restate what the viewer just heard in slightly different words, and never set up a point by announcing it ("keep your eye on") when you can simply make it. Each sentence adds something new.
 - on_screen_text: 8 words or fewer. Write every figure in digits. Label a worked-out figure as worked out.
-- visual_intent: {VISUAL_RULES.replace("{host}", HOST_NAME) if VISUAL_STYLE == "sketch" else "cartoon scenes of the key moments, animated charts, moving play diagrams, timelines and scoreboards. No likeness of a real person, no logo, no broadcast footage."}
-- idea: a label of 2 to 5 words for the channel owner. adds: one sentence on what this Short gives a viewer.
-
-Avoid these known problems in the long version:
-- Don't call the crowd small: nothing here says what a normal crowd was.
-- A gap between two percentages is "percentage points", never "points".
-- Don't say Imhoff fouled out or ran out of fouls: the box score shows 6 fouls in 20 minutes, and that's all we know.
-- Don't suggest the game ended at 100: play stopped with 46 seconds on the clock, and the final was 169-147.
+- visual_intent: {VISUAL_RULES.replace("{host}", HOST_NAME) if PICTURE_LED else "cartoon scenes of the key moments, animated charts, moving play diagrams, timelines and scoreboards. No likeness of a real person, no logo, no broadcast footage."}
+- idea: a label of 2 to 5 words for the channel owner. adds: one sentence on what this Short gives a viewer.{RECIPE.get("shorts_notes", "")}
 Keep your planning short: the beats are the deliverable."""
         result = await self.claude.structured(
             agent=self.name, job=job, settings=self.settings_fn(), system=self._script_system(False), prompt=prompt,
@@ -632,16 +722,24 @@ The channel owner's notes on it:
 - layout: use each once. "number" is one huge number beside the Professor. "versus" is two numbers with an arrow, small then big. "silhouette" is one number beside a faceless player.
 - big: the number or scoreline on the thumbnail, as short as possible, like 100 or 28/32. small: the number it's compared with for "versus", otherwise an empty string.
 - headline: up to 4 words on the thumbnail, adding to the title rather than repeating it. Thumbnails can't show anything else: no faces, photos or logos.
-- chapters: 5 to 8, each with the beat_id where it starts (the first is the first beat) and a plain title of 40 characters or fewer.""" if long and VISUAL_STYLE != "sketch" else """- options: exactly 3, one per angle (curiosity, myth_bust, story). They must differ in promise or emotion, not be three wordings of one idea. Start from the brief's package_concepts where they're good.
+- chapters: 5 to 8, each with the beat_id where it starts (the first is the first beat) and a plain title of 40 characters or fewer.""" if long and not PICTURE_LED else CINEMATIC_OPTIONS if long and VISUAL_STYLE == "cinematic" else """- options: exactly 3, one per angle (curiosity, myth_bust, story). They must differ in promise or emotion, not be three wordings of one idea. Start from the brief's package_concepts where they're good.
 - layout: "sketch" for all three: black capitals on white beside a drawing from the video, one word in a red box, a red arrow.
 - headline: the thumbnail's words, 2 to 5, adding to the title rather than repeating it, like "WHEN YOUR TEAM LOSES" or "YOUR BRAIN ON GAME DAY".
 - big: the one word of the headline that goes in the red box: the word that carries the emotion. small: an empty string.
 - chapters: one per numbered item, plus the opening: each with the beat_id where it starts (the first is the first beat) and a plain title of 40 characters or fewer.""" if long else """- options: exactly 1, using the angle that suits a Short best. Set layout to "number", big to the key number, small to an empty string and headline to up to 4 words. No thumbnail gets drawn for a Short.
 - chapters: an empty list."""
+        cinematic = long and VISUAL_STYLE == "cinematic"
+        market = market_scan(job) if (MEDIA_DIR / f"job-{job['id']}" / "market.json").exists() else {}
+        winners = [v for v in (market.get("topic") or []) + (market.get("niche") or [])]
+        proven = "\n".join(f"- \"{v['title']}\": {v['ratio']}x its channel's normal, {v['views']:,} views" for v in winners[:10]) or "Not available for this video."
         prompt = f"""Write the YouTube package for “{job['title']}”.
 
 Video Brief (your only source of facts):
 {_compact(brief)}
+
+Titles on YouTube that beat their own channel's normal views recently (a free read; ratio = views against that channel's median):
+{proven}
+Build titles on the shapes that win here, with the slots filled for this video, and say nothing false to fit a shape. Never copy one.
 
 The finished narration, with where each beat starts:
 {_compact(listing)}
@@ -655,7 +753,7 @@ Requirements:
 - pinned_comment: one specific question that invites debate about this moment. Never ask people to subscribe, and nothing about betting.
 Keep your planning short.{revision}"""
         result = await self.claude.structured(
-            agent=self.name, job=job, settings=self.settings_fn(), system=system, prompt=prompt, schema=PACKAGE_SCHEMA,
+            agent=self.name, job=job, settings=self.settings_fn(), system=system, prompt=prompt, schema=CINEMATIC_PACKAGE_SCHEMA if cinematic else PACKAGE_SCHEMA,
             reserve_usd=RESERVE["package"], effort="low", max_tokens=5000, kind="package", model=MODEL_RESEARCH,
         )
         data = result.data
@@ -667,10 +765,17 @@ Keep your planning short.{revision}"""
 
         def draw() -> list[str]:
             paths = []
+            if cinematic:
+                own = self._thumbnail_scenes(chosen, script, brief, folder)
+                spare = iter(pictures)
+                for option, path in zip(chosen, own):
+                    option["picture"] = path or next(spare, None)
             for letter, option in zip("abc", chosen):
                 layout = "number" if option["layout"] == "versus" and not option["small"].strip() else option["layout"]
                 if VISUAL_STYLE == "sketch":
                     layout, option = "sketch", {**option, "picture": pictures[min(len(pictures) - 1, "abc".index(letter))] if pictures else None}
+                elif VISUAL_STYLE == "cinematic":
+                    layout = "cinematic"
                 paths.append(thumbnails.draw({**option, "layout": layout, "thumb": (theme or {}).get("thumb")}, folder / f"thumbnail-{letter}.png"))
             thumbnails.phone_check(paths, folder / "thumbnails-phone.png")
             return [p.name for p in paths]
@@ -679,7 +784,7 @@ Keep your planning short.{revision}"""
         used = photos.used_in(timeline)
         chapters = chapter_list(data["chapters"], starts) if long else []
         credits = photos.credits_text(used) if used else ""
-        if VISUAL_STYLE == "sketch":
+        if PICTURE_LED:
             credits = f"{credits}\n\n{SKETCH_NOTE}".strip()
         description = full_description(data["description"], chapters, brief, credits)
         (folder / "description.txt").write_text(description)
@@ -695,14 +800,28 @@ Keep your planning short.{revision}"""
             "chapters": chapters,
             "tags": trim_tags(data["tags"]),
             "pinned_comment": data["pinned_comment"].strip(),
-            "ai_disclosure": SKETCH_DISCLOSURE if VISUAL_STYLE == "sketch" else DISCLOSURE,
+            "ai_disclosure": {"sketch": SKETCH_DISCLOSURE, "cinematic": CINEMATIC_DISCLOSURE}.get(VISUAL_STYLE, DISCLOSURE),
         }
+        if cinematic:
+            package["alternate_titles"] = [short_title(t) for t in data["alternate_titles"][:2]]
         to_check = package_figures(chosen, brief, script)
         summary = f"Package ready: {len(chosen)} option(s), {len(chapters)} chapters (${result.cost_usd:.2f})."
         if to_check:
             summary += " Figures not in the brief or script, check them: " + ", ".join(to_check) + "."
         self.mark(job, summary, 3)
         return Outcome(artifacts={"package": package}, note=summary)
+
+    def _thumbnail_scenes(self, options: list[dict], script: dict, brief: dict, folder: Path) -> list[str | None]:
+        """Draw a picture made for each thumbnail (free, about 40 s each). None where the scene can't be used, so a picture from the video stands in."""
+        from ..media import scene_writer, sketch, sketch_writer
+
+        names = sketch_writer.names_in(script, brief) - scene_writer.PLACES
+        frames = [{"mode": "shot", "spec": {"scene": o["scene"]}} if not sketch_writer.scene_problem(o["scene"], names) else {"mode": "none", "spec": {}} for o in options]
+        board = sketch.attach_pictures({"frames": frames}, folder, "long")
+        if sketch.available():
+            sketch.draw_pictures(board, "long", folder)
+        found = [f["spec"].get("picture") for f in board["frames"]]
+        return [p if p and Path(p).exists() else None for p in found]
 
     # QA-2 -------------------------------------------------------------------------
 
@@ -739,7 +858,7 @@ Keep your planning short.{revision}"""
         if bad_refs:
             local.append(f"Beats {', '.join(bad_refs)} cite fact numbers that don't exist in the brief.")
         secs = script["target_seconds"]
-        lo, hi = (480, 720) if long else (15, 60)
+        lo, hi = RECIPE.get("qa_seconds", (LONG_SECONDS[0], LONG_SECONDS[1] + 120)) if long else (15, 60)
         if not lo <= secs <= hi:
             local.append(f"Narration runs about {secs:.0f} s; the target is {lo} to {hi} s.")
         words = sum(_words(b["narration"]) for b in script["beats"])

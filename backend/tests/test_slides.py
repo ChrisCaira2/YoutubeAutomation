@@ -182,7 +182,7 @@ def test_captions_never_run_across_a_sentence():
 
 def test_output_limit_scales_and_stays_inside_the_budget_reserve():
     assert slide_writer.output_limit(110) > 29_448 * 1.5  # the most a real 110-slide run has used
-    assert slide_writer.output_limit(10_000) * 0.5 / 1e6 <= slide_writer.RESERVE_USD
+    assert slide_writer.output_limit(10_000) * 20 / 1e6 <= slide_writer.RESERVE_USD
 
 
 def test_dots_cannot_show_more_makes_than_attempts():

@@ -4,6 +4,8 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from studio.db import refuse_lost_database
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS creators (
     id INTEGER PRIMARY KEY,
@@ -62,7 +64,7 @@ CREATE TABLE IF NOT EXISTS candidates (
     status TEXT NOT NULL DEFAULT 'found' CHECK (status IN ('found', 'judged', 'dropped', 'error')),
     start REAL,                            -- the cut, on word boundaries, once judged
     end REAL,
-    scores TEXT,                           -- JSON: Claude's hook, standalone and payoff, 0-10
+    scores TEXT,                           -- JSON: Claude's unique, hook, standalone and payoff, 0-10
     score REAL,                            -- the final rank: Claude and the signals combined
     moment TEXT,
     title TEXT,
@@ -85,6 +87,15 @@ CREATE TABLE IF NOT EXISTS clips (
     status TEXT NOT NULL DEFAULT 'edited' CHECK (status IN ('edited', 'approved', 'rejected', 'uploaded')),
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS keeps (       -- the short stretch saved around a pick before its stream's pieces are deleted
+    id INTEGER PRIMARY KEY,
+    source_id INTEGER NOT NULL REFERENCES sources(id),
+    candidate_id INTEGER NOT NULL UNIQUE REFERENCES candidates(id),
+    path TEXT NOT NULL,
+    start REAL NOT NULL,                   -- seconds into the source
+    duration REAL NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -104,7 +115,11 @@ COLUMNS_ADDED = [("sources", "window_start", "REAL NOT NULL DEFAULT 0"), ("sourc
                  ("sources", "facecam", "TEXT"),        # JSON: {"box": [left, top, right, bottom] as shares of the frame, or null; "by": ...}
                  ("sources", "trashed_at", "TEXT"),     # when the video went to the Trash; its words and moments stay
                  ("sources", "stop_requested", "INTEGER NOT NULL DEFAULT 0"),  # the hub's Stop button; the recorder checks it
-                 ("sources", "followed_at", "TEXT")]    # when a `follow` loop last worked on it, so nothing else processes it too
+                 ("sources", "followed_at", "TEXT"),    # when a `follow` loop last worked on it, so nothing else processes it too
+                 ("segments", "pruned_at", "TEXT"),     # when this piece's video was deleted after clipping; its words and signals stay
+                 ("candidates", "banner", "TEXT"),      # the attention line drawn across the middle of the clip
+                 ("candidates", "facecam", "TEXT"),
+                 ("creators", "removed_at", "TEXT")]    # taken off the watch list for good; kept so their clips keep their name     # JSON {"box": ...}: this clip's own facecam box, set by hand; streamers move their camera
 
 
 def now() -> str:
@@ -114,6 +129,7 @@ def now() -> str:
 class DB:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
+        refuse_lost_database(path)
         self.path = path
         # Autocommit, shared by the hub's request threads behind one lock. Live chat and the worker open their own.
         self.conn = sqlite3.connect(path, timeout=30, isolation_level=None, check_same_thread=False)
@@ -191,6 +207,13 @@ class DB:
     def pending_segments(self, source_id: int | None = None) -> list[dict]:
         where = "status = 'recorded'" + (" AND source_id = ?" if source_id else "")
         return self.all(f"SELECT * FROM segments WHERE {where} ORDER BY source_id, idx", (source_id,) if source_id else ())
+
+    def footage(self, source_id: int) -> list[dict]:
+        """Video that's still on disk, by time: pieces not yet deleted first, then the windows kept around picks.
+        Each has path, start (seconds into the source), offset (seconds into its file) and duration."""
+        pieces = self.all("SELECT path, start, offset, duration, idx, 'piece' AS kind FROM segments WHERE source_id = ? AND pruned_at IS NULL ORDER BY idx", (source_id,))
+        kept = self.all("SELECT path, start, 0.0 AS offset, duration, NULL AS idx, 'keep' AS kind FROM keeps WHERE source_id = ? ORDER BY start", (source_id,))
+        return pieces + kept
 
     def set_segment(self, segment_id: int, **fields) -> None:
         self.run(f"UPDATE segments SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?", (*fields.values(), segment_id))
