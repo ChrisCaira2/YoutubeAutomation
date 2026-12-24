@@ -71,5 +71,18 @@ def test_the_command_center_can_read_this_macs_load():
     app = create_app(":memory:", run_loop=False)
     with TestClient(app) as client:
         load = client.get("/api/system").json()
-    assert set(load) == {"cpu", "memory", "disk", "disk_free_gb", "image_model", "voice_model", "voice_name", "caption_model"}
+    assert set(load) == {"cpu", "memory", "disk", "disk_free_gb", "image_model", "image_name", "voice_model", "voice_name", "caption_model"}
     assert 0 <= load["disk"] <= 100 and load["cpu"] is not None
+
+
+def test_no_source_file_is_left_out_of_github():
+    """An ignore rule for finished videos once hid the whole backend/studio/media folder (2026-12-23)."""
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    if not (root / ".git").exists():
+        return
+    files = [str(p.relative_to(root)) for top in ("backend", "hub/src", "workspaces") for p in (root / top).rglob("*") if p.suffix in (".py", ".swift", ".jsx", ".css", ".md", ".toml", ".json") and not {"__pycache__", ".pytest_cache"} & set(p.parts)]
+    hidden = subprocess.run(["git", "check-ignore", "--no-index", "--stdin"], cwd=root, input="\n".join(files), capture_output=True, text=True).stdout.split("\n")
+    assert files and not [h for h in hidden if h]

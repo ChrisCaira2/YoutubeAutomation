@@ -3,8 +3,9 @@ __pycache__/
 *.pyc
 .venv/
 node_modules/
-data/
-media/
+/data/
+# finished videos and pictures; not backend/studio/media, which is code
+/media/
 .DS_Store
 hub/dist/
 models/

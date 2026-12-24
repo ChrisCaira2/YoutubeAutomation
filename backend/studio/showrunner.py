@@ -359,7 +359,10 @@ class Showrunner:
         return self.push_job(job_id)
 
     def redo_render(self, job_id: int) -> dict:
-        """Re-record and re-render with the same slides, after a pronunciation fix. Free."""
+        """Re-record and re-render with the same slides, after a pronunciation, camera or text fix. Free. A video with its titles made keeps them (reuse_package)."""
+        job = self.db.get_job(job_id)
+        if job and job["stage"] == "awaiting_approval" and job["status"] == "active":
+            self.move(job, "qa_video", note=None)
         job = self._require(job_id, "qa_video")
         job = self.move(job, "storyboarded", note=None, attempts=0)
         self.bus.emit("you", "control", f"You asked Studio to re-record “{job['title']}”.", job_id)

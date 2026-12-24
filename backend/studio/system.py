@@ -4,7 +4,7 @@ import re
 import shutil
 import subprocess
 
-from .config import DEFAULT_SETTINGS, ROOT
+from .config import DEFAULT_SETTINGS, PICTURE, PICTURE_MODELS, ROOT
 
 
 def _percent(part: float, whole: float) -> int | None:
@@ -29,13 +29,14 @@ def machine() -> dict:
     cores = os.cpu_count() or 1
     disk = shutil.disk_usage(ROOT)
     online = DEFAULT_SETTINGS["tts_voice"].startswith("eleven_")
-    flux = ROOT / "models" / "flux-schnell-4bit"
+    pictures = PICTURE if PICTURE.folder else PICTURE_MODELS["flux"]
     return {
         "cpu": _percent(os.getloadavg()[0], cores),
         "memory": _memory(),
         "disk": _percent(disk.used, disk.total),
         "disk_free_gb": round(disk.free / 1e9),
-        "image_model": all(any((flux / part).glob("*.safetensors")) for part in ("transformer", "text_encoder", "text_encoder_2", "vae")),
+        "image_model": all(any((ROOT / "models" / pictures.folder / part).glob("*.safetensors")) for part in pictures.parts),
+        "image_name": pictures.name,
         "voice_model": bool(os.getenv("ELEVENLABS_API_KEY")) if online else (ROOT / "models" / "kokoro" / "kokoro-v1.0.onnx").exists(),
         "voice_name": "ElevenLabs" if online else "Kokoro",
         "caption_model": any(p.stat().st_size > 5e7 for p in (ROOT / "models" / "whisper").rglob("*") if p.is_file()),

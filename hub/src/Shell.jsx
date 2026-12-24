@@ -59,7 +59,7 @@ export default function Shell({ workspace, channel, wings, workspaces, dock, tab
         <div className="sky-right">{right}</div>
       </header>
       {tab !== "space" && (
-        <section className="sheet" aria-label={title}>
+        <section className={`sheet at-${tab}`} key={tab} aria-label={title}>
           <header><h1>{title}</h1><button className="close" onClick={() => onTab("space")} aria-label="Back to space">✕</button></header>
           <div className="sheet-body">{children}</div>
         </section>
@@ -81,8 +81,10 @@ export function Ring({ label, value, note }) {
   return (
     <figure className={`ring ${v >= 85 ? "hot" : ""}`}>
       <svg viewBox="0 0 80 80" role="img" aria-label={`${label} ${value ?? "unknown"}%`}>
+        <circle cx="40" cy="40" r="37" className="ring-ticks" />
         <circle cx="40" cy="40" r="30" className="ring-track" />
         <circle cx="40" cy="40" r="30" className="ring-fill" strokeDasharray={`${(v / 100) * c} ${c}`} transform="rotate(-90 40 40)" />
+        <circle cx="40" cy="40" r="23.5" className="ring-inner" />
         <text x="40" y="46" textAnchor="middle">{value == null ? "—" : `${value}%`}</text>
       </svg>
       <figcaption>{label}{note && <small>{note}</small>}</figcaption>

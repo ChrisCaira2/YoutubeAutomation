@@ -28,6 +28,14 @@ export function StartButtons({ live, onStart, busy }) {
   );
 }
 
+// Every idea is its own world, and always the same one.
+const WORLDS = [["#7fe3ff", "#1c6fd6"], ["#ffd08a", "#c8562b"], ["#ff9fcb", "#8a3fd1"], ["#a4f5b8", "#138a72"], ["#c9c2ff", "#4b45c9"], ["#ffe9a8", "#a8762a"]];
+
+function Planet({ idea, size }) {
+  const [light, deep] = WORLDS[(idea.id * 5) % WORLDS.length];
+  return <span className={`world kind-${idea.id % 4}`} aria-hidden="true" style={{ "--size": `${size}px`, "--light": light, "--deep": deep, "--tilt": `${(idea.id * 37) % 50 - 25}deg`, "--wait": `${-(idea.id * 1.3) % 7}s` }}><i /></span>;
+}
+
 export function Ideas({ state, onStarted }) {
   const [topics, setTopics] = useState(null);
   const [open, setOpen] = useState(null);
@@ -39,20 +47,37 @@ export function Ideas({ state, onStarted }) {
   useEffect(() => { get("/api/topics").then(setTopics).catch((e) => setError(e.message)); }, [thinking]);
   const ideas = useMemo(() => (topics || []).filter((t) => t.status === "backlog").sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || a.id - b.id), [topics]);
   const run = (p) => { setError(null); return p.catch((e) => setError(e.message)); };
+  const shown = all ? ideas : ideas.slice(0, 8);
+  const [top, low] = [ideas[0]?.score ?? 0, ideas.at(-1)?.score ?? 0];
+  const picked = ideas.find((t) => t.id === open);
+  if (picked) {
+    return (
+      <div className="orbit-view">
+        <Planet idea={picked} size={250} />
+        <div>
+          <p className="kicker">{picked.series}{picked.score != null && <>, score <b>{picked.score}</b></>}</p>
+          <h2>{picked.title}</h2>
+          <p>{picked.visuals}</p>
+          {error && <p className="error">{error}</p>}
+          <div className="actions"><StartButtons live={live} onStart={(format) => run(post("/api/jobs", { topic_id: picked.id, format }).then(onStarted))} /><button className="btn" autoFocus onClick={() => setOpen(null)}>Back</button></div>
+        </div>
+      </div>
+    );
+  }
   return (
     <>
       {error && <p className="error">{error}</p>}
-      <ol className="big-list">
-        {(all ? ideas : ideas.slice(0, 8)).map((t) => (
-          <li key={t.id} className={open === t.id ? "open" : ""}>
-            <button className="line" aria-expanded={open === t.id} onClick={() => setOpen(open === t.id ? null : t.id)}>
-              {t.score != null && <span className="num">{t.score}</span>}<b>{t.title}</b>
+      <ol className="worlds">
+        {shown.map((t) => (
+          <li key={t.id}>
+            <button onClick={() => setOpen(t.id)}>
+              <Planet idea={t} size={top > low && t.score != null ? 62 + 50 * ((t.score - low) / (top - low)) : 88} />
+              <b>{t.title}</b>{t.score != null && <span>{t.score}</span>}
             </button>
-            {open === t.id && <div className="actions"><p>{t.visuals}</p><StartButtons live={live} onStart={(format) => run(post("/api/jobs", { topic_id: t.id, format }).then(onStarted))} /></div>}
           </li>
         ))}
       </ol>
-      <div className="actions">
+      <div className="actions center">
         {ideas.length > 8 && !all && <button className="btn" onClick={() => setAll(true)}>All {ideas.length}</button>}
         {state.features?.topic_scores && live && (ask
           ? <><button className="btn go" onClick={() => { setAsk(false); run(post("/api/topics/generate", {})); }}>Yes, about 15¢</button><button className="btn" onClick={() => setAsk(false)}>Cancel</button></>
@@ -73,21 +98,56 @@ export function Rivals() {
   }, [data?.running, load]);
   const scan = () => post("/api/radar/refresh", {}).then(setData).catch((e) => setData((d) => ({ ...d, error: e.message })));
   const found = data?.found;
+  const [near, setNear] = useState(null);
+  const winners = found?.winners.slice(0, 10) || [];
+  const best = Math.max(...winners.map((v) => v.ratio), 1);
+  const spot = (v, i) => { // the bigger the hit, the closer to us
+    const reach = 45 - 33 * Math.sqrt(v.ratio / best); const a = i * 2.4 + 0.6;
+    return { left: `${50 + Math.cos(a) * reach}%`, top: `${50 + Math.sin(a) * reach}%` };
+  };
   return (
-    <>
-      <p className="lead">Rival videos beating their own channel's normal.</p>
-      {data?.error && <p className="error">{data.error}</p>}
-      <ol className="big-list">
-        {found?.winners.slice(0, 10).map((v) => (
-          <li key={v.id}><a className="line" href={v.url} target="_blank" rel="noreferrer"><span className="num">{v.ratio}×</span><b>{v.title}<small>{v.channel}, {compact.format(v.views)} views</small></b></a></li>
-        ))}
-      </ol>
-      <div className="actions"><button className="btn" disabled={data?.running} onClick={scan}>{data?.running ? "Scanning…" : found ? "Scan again, free" : "Scan rivals, free"}</button>{found && <span className="muted">{ago(found.at)}</span>}</div>
-    </>
+    <div className="scope-view">
+      <div>
+        <div className={`scope ${data?.running ? "fast" : ""}`} aria-hidden="true">
+          <u />{winners.map((v, i) => <i key={v.id} className={near === v.id ? "on" : ""} style={spot(v, i)} onMouseEnter={() => setNear(v.id)} onMouseLeave={() => setNear(null)} />)}
+        </div>
+        <div className="actions center"><button className="btn" disabled={data?.running} onClick={scan}>{data?.running ? "Scanning…" : found ? "Scan again, free" : "Scan rivals, free"}</button>{found && <span className="muted">{ago(found.at)}</span>}</div>
+      </div>
+      <div>
+        <p className="lead">Hits that beat their own channel's normal.</p>
+        {data?.error && <p className="error">{data.error}</p>}
+        <ol className="big-list">
+          {winners.map((v) => (
+            <li key={v.id} className={near === v.id ? "near" : ""} onMouseEnter={() => setNear(v.id)} onMouseLeave={() => setNear(null)}>
+              <a className="line" href={v.url} target="_blank" rel="noreferrer" onFocus={() => setNear(v.id)} onBlur={() => setNear(null)}><span className="num">{v.ratio}×</span><b>{v.title}<small>{v.channel}, {compact.format(v.views)} views</small></b></a>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </div>
   );
 }
 
 const needsYou = (j, manual) => j.status === "blocked" || (j.status === "active" && (["awaiting_approval", "qa_video"].includes(j.stage) || (manual && j.stage === "scripted")));
+
+// A video's trip from idea to upload: the stop is lit once the stage in it is reached.
+const STOPS = [["Research", "research", "researched"], ["Script", "script", "scripted"], ["Checks", "qa", "qa_script"], ["Studio", "studio", "qa_video"], ["Titles", "packaging", "awaiting_approval"], ["Ready", "publisher", "scheduled"]];
+const arc = (x) => 78 - 56 * Math.sin((x / 100) * Math.PI); // the path's height, in percent, at x percent across
+
+function Flight({ job, order, agent }) {
+  const reached = STOPS.filter(([, , stage]) => order.indexOf(job.stage) >= order.indexOf(stage)).length;
+  const inside = job.working && agent ? Math.min(agent.progress || 0, 0.95) : 0;
+  const spot = (i) => 6 + i * 17.6;
+  const ship = reached === 0 ? 1 + inside * 4 : Math.min(spot(reached - 1) + inside * 17.6, 94);
+  const line = (to) => `M${[...Array(41)].map((_, i) => { const x = (to * i) / 40; return `${x},${arc(x)}`; }).join("L")}`;
+  return (
+    <span className="flight" aria-hidden="true">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none"><path d={line(100)} /><path className="flown" d={line(ship)} /></svg>
+      {STOPS.map(([label, who], i) => <i key={who} className={i < reached ? "done" : i === reached && job.working ? "now" : ""} style={{ left: `${spot(i)}%`, top: `${arc(spot(i))}%`, "--agent": `var(--c-${who})` }}><small>{label}</small></i>)}
+      <u className={job.working ? "moving" : ""} style={{ left: `${ship}%`, top: `${arc(ship)}%` }} />
+    </span>
+  );
+}
 
 export function Videos({ state, openJob, goTo }) {
   const [old, setOld] = useState(false);
@@ -103,11 +163,11 @@ export function Videos({ state, openJob, goTo }) {
   const group = (name, list) => list.length > 0 && (
     <section key={name} className="group">
       <h2>{name} <span>{list.length}</span></h2>
-      <div className="cards">
+      <div className="flights">
         {list.map((j) => (
-          <button key={j.id} className={`card ${j.status}`} onClick={() => openJob(j.id)}>
-            <b>{j.title}</b><span>{j.format === "short" ? "Short" : "Long"}<em>{say(j)}</em></span>
-            <i><u style={{ width: `${((order.indexOf(j.stage) + 1) / order.length) * 100}%` }} /></i>
+          <button key={j.id} className={`trip ${j.status}`} onClick={() => openJob(j.id)}>
+            <span className="trip-head"><b>{j.title}{j.format === "short" && <small> Short</small>}</b><em>{j.working ? state.agents[j.working]?.task || "Working" : say(j)}</em></span>
+            {!["failed", "done"].includes(j.status) && <Flight job={j} order={order} agent={state.agents[j.working]} />}
           </button>
         ))}
       </div>
@@ -115,7 +175,7 @@ export function Videos({ state, openJob, goTo }) {
   );
   return (
     <>
-      {jobs.length === 0 && <div className="blank"><p>No videos yet.</p><button className="btn go" onClick={() => goTo("ideas")}>Pick an idea</button></div>}
+      {jobs.length === 0 && <div className="blank"><span className="calm" /><p>No videos yet.</p><button className="btn go" onClick={() => goTo("ideas")}>Pick an idea</button></div>}
       {group("Needs you", mine)}{group("Being made", making)}{group("Ready to upload", ready)}
       {rest.length > 0 && (old ? group("Finished or rejected", rest) : <button className="btn" onClick={() => setOld(true)}>Older, {rest.length}</button>)}
     </>
@@ -131,7 +191,7 @@ export function Log({ events, openJob }) {
   return (
     <>
       <label className="switch"><input type="checkbox" checked={detail} onChange={(e) => setDetail(e.target.checked)} /> Every step and cost</label>
-      <ol className="log">
+      <ol className="log beam">
         {shown.map((e) => (
           <li key={e.id} className={`sev-${e.severity}`} style={{ "--agent": `var(--c-${e.agent}, var(--muted))` }}>
             <i /><button disabled={!e.job_id} onClick={() => openJob(e.job_id)}>{e.message}</button><time>{ago(e.ts, now)}</time>
@@ -172,9 +232,9 @@ export function Setup({ state, machine }) {
             <Ring label="Disk" value={machine?.disk} note={machine && `${machine.disk_free_gb} GB free`} />
             <Ring label="Today" value={h.daily_budget ? Math.round((h.spent_today / h.daily_budget) * 100) : 0} note={`${money(h.spent_today)} of ${money(h.daily_budget)}`} />
           </div>
-          <ul className="parts">
+          <ul className="parts pods">
             <li><b>Claude Opus 5.6</b><span>{state.mode === "live" ? "Paid" : "Off"}</span></li>
-            {PARTS.map(([k, label, name]) => <li key={k} className={machine?.[k] === false ? "bad" : "ok"}><b>{label}, {(k === "voice_model" && machine?.voice_name) || name}</b><span>{machine == null ? "…" : machine[k] ? "Ready" : "Missing"}</span></li>)}
+            {PARTS.map(([k, label, name]) => <li key={k} className={machine?.[k] === false ? "bad" : "ok"}><b>{label}, {(k === "voice_model" && machine?.voice_name) || (k === "image_model" && machine?.image_name) || name}</b><span>{machine == null ? "…" : machine[k] ? "Ready" : "Missing"}</span></li>)}
           </ul>
         </>
       )}
@@ -185,7 +245,7 @@ export function Setup({ state, machine }) {
 }
 
 // One agent, up close: what it's doing, on which video, and a way to stop it.
-export function AgentCard({ side, agent, name, color, onClose, openJob }) {
+export function AgentCard({ agent, name, color, onClose, openJob }) {
   useEffect(() => {
     const onKey = (e) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
@@ -193,7 +253,7 @@ export function AgentCard({ side, agent, name, color, onClose, openJob }) {
   }, [onClose]);
   const working = agent.status === "working";
   return (
-    <aside className={`agent-pop ${side}`} role="dialog" aria-label={name} style={{ "--agent": color }}>
+    <aside className="agent-pop" role="dialog" aria-label={name} style={{ "--agent": color }}>
       <button className="close" onClick={onClose} aria-label="Close">✕</button>
       <h2>{name}</h2>
       <p>{agent.paused ? "Paused by you" : agent.task || (working ? "Working" : "Resting")}</p>

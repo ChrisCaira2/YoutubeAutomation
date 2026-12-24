@@ -18,6 +18,16 @@ const CREW = [
   ["publisher", "Publish", "#f2ec8a", "bar", "Exporting"],
 ];
 
+// Redrawing a finished storyboard reports its pictures only in the log, so the studio's count comes from there.
+function withPictureCount(state, events) {
+  const a = state?.agents.studio;
+  if (a?.status !== "working") return state;
+  const last = events.findLast((e) => e.agent === "studio" && e.type === "progress");
+  const count = /^Drew picture (\d+) of (\d+)$/.exec(last?.message || "");
+  if (!count || last.ts < a.started_at || +count[1] >= +count[2]) return state;
+  return { ...state, agents: { ...state.agents, studio: { ...a, task: `Drawing pictures: ${count[1]} of ${count[2]}`, progress: count[1] / count[2] } } };
+}
+
 export default function App() {
   const studio = useStudio();
   const wings = useWings();
@@ -27,7 +37,8 @@ export default function App() {
   const [agent, setAgent] = useState(null);
   const closeAgent = useCallback(() => setAgent(null), []);
   const goTo = useCallback((id) => { setAgent(null); setTab(id); }, []);
-  const { state, connected, events } = studio;
+  const { connected, events } = studio;
+  const state = withPictureCount(studio.state, events);
   if (!state) return <div className="boot"><p>Waking the core…</p></div>;
 
   const jobs = Object.values(state.jobs);
@@ -59,7 +70,8 @@ export default function App() {
       )}
       scene={(
         <>
-          <Space nodes={nodes} busy={working.length > 0 && !paused} color={WINGS[state.workspace].color} onPick={setAgent} hushed={tab !== "space" || openJob}>
+          <Space nodes={nodes} busy={working.length > 0 && !paused} color={WINGS[state.workspace].color} onPick={setAgent} hushed={tab !== "space" || openJob} away={tab !== "space"}
+            popup={agent && tab === "space" && state.agents[agent] ? { id: agent, content: <AgentCard agent={state.agents[agent]} name={CREW.find(([id]) => id === agent)[1]} color={CREW.find(([id]) => id === agent)[2]} onClose={closeAgent} openJob={setOpenJob} /> } : null}>
             <h1>{state.channel}</h1>
             <p>{paused ? "Paused" : working.length ? `${working.length} working` : "Standing by"}</p>
           </Space>
@@ -74,7 +86,6 @@ export default function App() {
               {live && <Pitch workspace={state.workspace} onStarted={(j) => j?.id && setOpenJob(j.id)} />}
             </div>
           )}
-          {agent && tab === "space" && <AgentCard side={CREW.findIndex(([id]) => id === agent) % 6 >= 1 && CREW.findIndex(([id]) => id === agent) <= 3 ? "left" : "right"} agent={state.agents[agent]} name={CREW.find(([id]) => id === agent)[1]} color={CREW.find(([id]) => id === agent)[2]} onClose={closeAgent} openJob={setOpenJob} />}
           {openJob && <JobDrawer jobId={openJob} studio={studio} onClose={() => setOpenJob(null)} />}
         </>
       )}>

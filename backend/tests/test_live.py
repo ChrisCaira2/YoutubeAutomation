@@ -664,6 +664,12 @@ def test_rerecording_goes_back_to_render_only():
         sr.redo_render(jid)
 
 
+def test_a_video_waiting_for_approval_can_be_rendered_again():
+    sr, _, jid = previewed([])
+    sr.db.update_job(jid, stage="awaiting_approval")
+    assert sr.redo_render(jid)["stage"] == "storyboarded"
+
+
 def test_a_blocked_job_can_be_rejected_without_spending():
     sr, client, jid = previewed([])
     calls = len(client.calls)

@@ -89,6 +89,31 @@ def short_outliers(queries: list[str], window: str = "month", channels: int = 8,
     return _enrich(_pick(pool, top, min_ratio), hooks=0)
 
 
+SMALL_WORDS = set("a an and are be did do does for had has have how if in is it never no not of on or the they to was we were what when who why would "
+                  "you your humans human people happen happens happened actually really".split())
+
+
+def _key_words(title: str) -> set[str]:
+    """The words that say what a title is about, loosely cut to their stem: "needed" and "needs" both become "need"."""
+    return {re.sub(r"(ing|ed|s)$", "", w) for w in re.findall(r"[a-z0-9]+", title.lower().replace("'", "")) if w not in SMALL_WORDS and len(w) > 2}
+
+
+def already_made(title: str, top: int = 5, log=print) -> list[dict]:
+    """The most-watched videos on this same idea, however they did against their channel's normal. `outliers` drops ordinary
+    performers, which once let a brief claim nobody had made a video that had 399,000 views."""
+    words = _key_words(title)
+    if not words:
+        return []
+    try:
+        found = youtube.search(title, "any")
+    except Exception as exc:
+        log and log(f"search {title!r} failed: {exc}")
+        return []
+    need = min(2, len(words))
+    same = {v["id"]: v for v in found if v.get("views") and not v["short"] and len(words & _key_words(v["title"])) >= need}
+    return _enrich(sorted(same.values(), key=lambda v: -v["views"])[:top], hooks=3)
+
+
 def _enrich(winners: list[dict], hooks: int) -> list[dict]:
     for n, v in enumerate(winners):
         try:
@@ -120,9 +145,10 @@ def scan(topic_queries: list[str], niche_queries: list[str], comments_from: int 
     out in the niche this month, and what viewers ask under the winners."""
     topic = outliers(topic_queries, window="any", top=6, hooks=3, log=log)
     niche = outliers(niche_queries, window="month", top=6, hooks=2, log=log)
-    asks = questions((topic + niche)[:comments_from])
+    made = already_made(topic_queries[0], log=log) if topic_queries else []
+    asks = questions((topic + made + niche)[:comments_from])
     return {"date": date.today().isoformat(), "topic_queries": topic_queries, "niche_queries": niche_queries,
-            "topic": topic, "niche": niche, "questions": asks}
+            "topic": topic, "made": made, "niche": niche, "questions": asks}
 
 
 def _line(v: dict) -> str:
@@ -132,12 +158,18 @@ def _line(v: dict) -> str:
 
 def notes(found: dict) -> str:
     """The scan as a short block for a prompt: a few hundred tokens."""
-    if not found or not (found.get("topic") or found.get("niche")):
+    if not found or not (found.get("topic") or found.get("niche") or found.get("made")):
         return "Not available this time (the free YouTube read found nothing or failed). Don't guess at what is working."
     parts = []
     if found.get("topic"):
         parts.append("Videos on this topic that beat their own channel's normal views (ratio = views against that channel's median):")
         parts += [f"- {_line(v)}" + (f"\n  Opening, word for word: \"{v['hook'][:400]}\"" if v.get("hook") else "") for v in found["topic"]]
+    if found.get("made"):
+        parts.append("Videos already made on this same idea, most watched first. Say how ours differs, and never claim nobody has covered it:")
+        parts += [f"- \"{v['title']}\" by {v.get('channel') or '?'}: {v['views']:,} views. {v['url']}" + (f"\n  Opening, word for word: \"{v['hook'][:300]}\"" if v.get("hook") else "")
+                  for v in found["made"]]
+    elif "made" in found:
+        parts.append("Our search found no other video on this same idea. That isn't proof there is none, so don't claim it.")
     if found.get("niche"):
         parts.append("Breaking out in the wider niche this month:")
         parts += [f"- {_line(v)}" + (f"\n  Opening, word for word: \"{v['hook'][:300]}\"" if v.get("hook") else "") for v in found["niche"]]
@@ -158,6 +190,8 @@ def report(found: dict, title: str) -> str:
             if hooks:
                 out += ["", "**Openings, word for word:**", ""] + [f"- *{v['title']}*: \"{v['hook'][:300]}\"" for v in hooks]
             out.append("")
+    if found.get("made"):
+        out += ["## Already made on this idea", ""] + [f"- [{v['title']}]({v['url']}) by {v.get('channel') or '?'}, {v['views']:,} views" for v in found["made"]] + [""]
     if found.get("questions"):
         out += ["## What viewers ask", ""] + [f"- \"{q['text'][:220]}\" · {q['likes']} likes · [{q['video']}]({q['url']})" for q in found["questions"]]
     if len(out) <= 2:

@@ -46,10 +46,10 @@ They're too big for GitHub, so they're downloaded separately into `models/`:
 - **ComfyUI (optional):** clone https://github.com/Comfy-Org/ComfyUI (v0.49.0) into `ComfyUI/`, then
   `python3 -m venv .venv-comfy && .venv-comfy/bin/pip install -r ComfyUI/requirements.txt`. Start it with
   `.venv-comfy/bin/python ComfyUI/main.py --offline --extra-model-paths-config comfyui-models.yaml --output-directory media/comfyui`
-  and open http://localhost:8188. Its models go in `models/comfyui/`. The Unknown Variable draws with SDXL through it when `STUDIO_PICTURE_MODEL=sdxl`; the default is FLUX.
+  and open http://localhost:8188. Its models go in `models/comfyui/`. The Unknown Variable draws with SDXL through it when `STUDIO_PICTURE_MODEL=sdxl`; the default is Z-Image.
 - **Narration (every studio but The Unknown Variable):** `models/kokoro/kokoro-v1.0.onnx` and `voices-v1.0.bin` from the [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) release `model-files-v1.0`.
 - **Captions:** Whisper downloads itself into `models/whisper/` the first time it's needed.
-- **Pictures (The Unknown Variable and Game Day Brain):** a 4-bit save of FLUX.1-schnell in `models/flux-schnell-4bit/`. It runs in a separate Python environment, `.venv-image` with [mflux](https://github.com/filipstrand/mflux), so it can't clash with the narrator's packages.
+- **Pictures:** The Unknown Variable uses [Z-Image Turbo, 8-bit](https://huggingface.co/mflux-community/z-image-turbo-mflux-q8) in `models/z-image-turbo-8bit/`. Game Day Brain uses a 4-bit save of FLUX.1-schnell in `models/flux-schnell-4bit/`. They run in a separate Python environment, `.venv-image` with [mflux](https://github.com/filipstrand/mflux), so they can't clash with the narrator's packages.
 
 The hub's Setup tab shows which models it can find.
 

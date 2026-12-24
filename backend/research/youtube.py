@@ -88,21 +88,39 @@ def channel_videos(channel_url: str, shorts: bool = False, limit: int = 30) -> l
     return _cached(f"channel|{channel_url}|{shorts}|{limit}", 7 * DAY, fetch)
 
 
-def hook(video_id: str, seconds: float = 30) -> str | None:
-    """The first half-minute of what's said, word for word, from YouTube's captions. None when a video has none."""
+class Refused(Exception):
+    """YouTube says we have asked too often. Stop asking for a while."""
+
+
+def captions(video_id: str) -> list[tuple[float, str]]:
+    """Everything said in a video, as (seconds, words). Caption links expire within hours, so this always asks for a fresh one."""
     def fetch():
-        url = details(video_id)["captions"]
-        if not url:
-            return None
+        import urllib.error
         import urllib.request
 
-        with urllib.request.urlopen(url, timeout=20) as r:
-            events = json.loads(r.read()).get("events") or []
-        lines = ["".join(s.get("utf8", "") for s in e.get("segs") or []) for e in events if (e.get("tStartMs") or 0) < seconds * 1000]
-        text = re.sub(r"\s+", " ", " ".join(lines)).strip()
-        return text or None
+        time.sleep(1.5)  # captions are what YouTube limits first
+        with _ydl() as y:
+            i = y.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+        tracks = (i.get("subtitles") or {}).get("en") or (i.get("automatic_captions") or {}).get("en") or []
+        url = next((c["url"] for c in tracks if c.get("ext") == "json3"), None)
+        if not url:
+            return []
+        try:
+            with urllib.request.urlopen(url, timeout=20) as r:
+                events = json.loads(r.read()).get("events") or []
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                raise Refused("YouTube is limiting caption reads") from exc
+            raise
+        lines = [((e.get("tStartMs") or 0) / 1000, re.sub(r"\s+", " ", re.sub(r"\[\w+\]|>>", " ", "".join(s.get("utf8", "") for s in e.get("segs") or []))).strip()) for e in events]
+        return [(at, text) for at, text in lines if text]
 
-    return _cached(f"hook|{video_id}|{seconds}", 30 * DAY, fetch)
+    return [(at, text) for at, text in _cached(f"captions|{video_id}", 30 * DAY, fetch)]
+
+
+def hook(video_id: str, seconds: float = 30) -> str | None:
+    """The first half-minute of what's said, word for word, from YouTube's captions. None when a video has none."""
+    return " ".join(text for at, text in captions(video_id) if at < seconds) or None
 
 
 def comments(video_id: str, limit: int = 100) -> list[dict]:

@@ -9,6 +9,8 @@ export default function Approvals({ state, openJob }) {
   const scripts = state.settings.manual_script_review ? jobs.filter((j) => j.stage === "scripted") : [];
   const videos = jobs.filter((j) => j.stage === "awaiting_approval");
 
+  if (!scripts.length && !videos.length) return <div className="blank"><span className="calm" /><p>All clear. Nothing needs you.</p></div>;
+
   return (
     <div className="approvals-wrap">
       {state.settings.manual_script_review && (

@@ -1,6 +1,7 @@
 """Settings read from the environment and the git-ignored .env file."""
 import os
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -108,13 +109,18 @@ elif WORKSPACE == "whatif":
         "narration_words": (900, 1200),
         "short_seconds": (30, 60),
         "shorts_wanted": 2,
-        "shape": ("Cold open by 0:20: the most striking moment of the scenario, no greeting. By 0:55 the rules: exactly what changes, what stays the same, and why it matters to the viewer. "
+        "shape": ("Cold open: the most striking moment of the scenario, no greeting, and the title's question asked out loud within the first 15 seconds. By 0:40 the rules: exactly what changes, what stays the same, and why it matters to the viewer. "
                   "Immediate consequences to about 2:15, escalation to about 4:00, then the complication nobody expects, then a payoff that answers the title's exact question and "
                   "leaves one memorable thought. Pick the shape that fits this scenario (timeline, process of elimination, survival, counterintuitive answer or alternate history) and "
-                  "name it in originality_statement. Open 1 to 3 loops and close them. End with a bridge to another planned question, not a subscribe plea. "
+                  "name it in originality_statement. Open 1 to 3 loops and close them. End on the payoff itself: the last line is the final thought about this scenario. Never lead into, tease or mention another video, and no subscribe plea. "
                   "State known facts as facts with their source_ref. Consequences you reason out from them are welcome, always worded as reasoning (would, could, probably), with source_ref null; "
-                  "never give a reasoned consequence a precise invented number."),
-        "bridge": "end with a specific bridge to another planned question, not a subscribe plea",
+                  "never give a reasoned consequence a precise invented number. "
+                  # From comparing seven successful videos with the first draft of the sleep video, 2026-12-22.
+                  "Talk to the viewer as \"you\" about their own life, and ask them a short, real question in every part of the video, 6 to 10 in all. "
+                  "Use only the 4 to 6 strongest studies or figures, told the way you would tell a friend: a string of studies sounds like a lecture. "
+                  "Whatever the shape, the viewer should always feel time passing and stakes rising."),
+        "bridge": "end on the payoff's final thought, with no lead-in to another video and no subscribe plea",
+        "teases_next": False,  # the owner, 2026-12-22: no lead-up to the next video at the end of one
         "host": "an unseen narrator",
         "voice": "curious, precise, plain American English with dry humor, taking an absurd question completely seriously",
         "conduct": "Treat disaster and death soberly, never for shock.",
@@ -174,8 +180,25 @@ else:
 # Looks where FLUX draws a picture for nearly every moment, instead of code-drawn slides.
 PICTURE_LED = VISUAL_STYLE in ("sketch", "cinematic")
 
-# What draws the pictures: "flux" (directly on this Mac) or "sdxl" (through ComfyUI, What If only).
-PICTURE_MODEL = os.getenv("STUDIO_PICTURE_MODEL", "flux") if VISUAL_STYLE == "cinematic" else "flux"
+# What draws the pictures: "zimage" or "flux" (directly on this Mac), or "sdxl" (through ComfyUI).
+# The owner chose Z-Image for The Unknown Variable on 2026-12-23, for its 3D animated look. The sketch look stays on FLUX.
+PICTURE_MODEL = os.getenv("STUDIO_PICTURE_MODEL", "zimage") if VISUAL_STYLE == "cinematic" else "flux"
+
+
+class PictureModel(NamedTuple):
+    name: str
+    license: str
+    seconds: int  # about how long one picture takes on this Mac
+    folder: str = ""  # under models/, with one subfolder of weights per part. Empty: ComfyUI looks after it.
+    parts: tuple[str, ...] = ()
+
+
+PICTURE_MODELS = {
+    "zimage": PictureModel("Z-Image Turbo", "Apache 2.0", 100, "z-image-turbo-8bit", ("transformer", "text_encoder", "vae")),
+    "flux": PictureModel("FLUX.1 schnell", "Apache 2.0", 40, "flux-schnell-4bit", ("transformer", "text_encoder", "text_encoder_2", "vae")),
+    "sdxl": PictureModel("SDXL", "CreativeML Open RAIL++-M", 77),
+}
+PICTURE = PICTURE_MODELS[PICTURE_MODEL]
 
 DEFAULT_SETTINGS = {
     "paused": False,

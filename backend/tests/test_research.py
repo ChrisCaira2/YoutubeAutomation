@@ -57,3 +57,65 @@ def test_short_outliers_keep_only_the_game_asked_for(monkeypatch):
     monkeypatch.setattr(youtube, "details", lambda id: {"date": None, "likes": None, "comments": None, "subscribers": None, "channel": None, "thumbnail": ""})
     found = scan.short_outliers(["gta 6"], must=["gta"], log=None)
     assert [v["title"] for v in found] == ["GTA 6 Lucia moment"]
+
+
+def test_existing_videos_on_the_same_idea_are_listed_even_when_ordinary_for_their_channel(monkeypatch):
+    """The sleep video's brief said nobody had covered it, because What If's 399,000 views were normal for What If."""
+    results = [video("twin", 399_000, "What If", seconds=387, title="What If We No Longer Needed Sleep?"),
+               video("other", 9_000_000, "Big", title="Russian Sleep Experiment")]
+    fake_youtube(monkeypatch, results, {"What If": 700_000, "Big": 9_000_000})
+    found = scan.scan(["What if humans never needed sleep?"], [])
+    assert found["topic"] == [] and [v["id"] for v in found["made"]] == ["twin"]
+    text = scan.notes(found)
+    assert "What If We No Longer Needed Sleep?" in text and "never claim nobody has covered it" in text
+
+
+def test_scripts_are_modeled_on_proven_videos(monkeypatch):
+    from research import templates
+    from studio.agents.live import _against_templates, template_rules
+
+    said = [(0, "It's day one. The streets are empty."), (12, "What happened here?")] + [(20 + i, "you walk past 3 houses") for i in range(200)]
+    monkeypatch.setattr(youtube, "captions", lambda id: said if id != "mute" else [])
+    videos = [video("mute", 900_000, "A"), video("small", 5_000, "B"), video("hit", 2_800_000, "C", title="If All Humans Vanished"), video("clip", 9_000_000, "D", seconds=150)]
+    found = templates.choose([videos], min_seconds=300)
+    assert [t["title"] for t in found] == ["If All Humans Vanished"]  # captions, enough views, long enough
+    assert found[0]["question_at"] == 12
+    text = template_rules(found, ["Timeline from X"])
+    assert "It's day one" in text and "never their wording" in text and "Timeline from X" in text and template_rules([]) == ""
+    late = {"beats": [{"narration": "word " * 100}, {"narration": "Would you stay awake?"}]}
+    assert not _against_templates(late, found)["passed"]
+
+
+def test_a_script_is_never_written_without_proven_templates(monkeypatch, tmp_path):
+    import pytest
+
+    from studio.agents import live
+
+    monkeypatch.setattr(live, "RESEARCH_SCAN", True)
+    monkeypatch.setattr(live, "ROOT", tmp_path)
+    monkeypatch.setattr(live, "MEDIA_DIR", tmp_path / "media")
+    monkeypatch.setattr(live, "market_scan", lambda job: {"made": [video("hit", 900_000, "C")], "topic": [], "niche": []})
+    monkeypatch.setattr(youtube, "captions", lambda id: [])
+    with pytest.raises(RuntimeError, match="Nothing was spent"):
+        live.script_templates({"id": 1, "title": "x"})
+    monkeypatch.setattr(youtube, "captions", lambda id: [(i, "you walk past houses") for i in range(600)])
+    first = live.script_templates({"id": 2, "title": "x"})
+    monkeypatch.setattr(youtube, "captions", lambda id: [])
+    assert live.script_templates({"id": 3, "title": "y"}) == first  # YouTube unreadable: the last good set
+
+
+def test_a_refusal_stops_the_asking_and_the_library_fills_the_gap(monkeypatch, tmp_path):
+    from research import templates
+
+    asked = []
+
+    def refuse(id):
+        asked.append(id)
+        raise youtube.Refused("429")
+
+    path = tmp_path / "library.json"
+    old = [{"url": u, "views": n} for u, n in (("a", 200_000), ("b", 3_000_000), ("c", 500_000))]
+    templates.remember(path, old)
+    monkeypatch.setattr(youtube, "captions", refuse)
+    assert templates.choose([[video("x", 900_000, "A"), video("y", 900_000, "B")]]) == [] and asked == ["x"]
+    assert [t["url"] for t in templates.remember(path, [{"url": "new", "views": 150_000}])] == ["new", "b", "c"]

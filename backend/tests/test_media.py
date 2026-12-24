@@ -350,7 +350,7 @@ def test_what_if_pictures_follow_the_owners_template_and_leave_a_record(tmp_path
     from studio.media import sketch
 
     prompt = sketch.cinematic_prompt("Earth viewed from orbit.", "short")
-    assert prompt.startswith("Cinematic stylized 3D science illustration, Earth viewed from orbit, tall vertical 9:16 composition, deep blue")
+    assert prompt.startswith("Still from a 3D animated feature film, Earth viewed from orbit, tall vertical 9:16 composition, rounded stylized 3D")
     assert prompt.endswith("clear focal point, clean forms, no text or logos.")
     (tmp_path / "pictures").mkdir()
     sketch._record(tmp_path, {"seed": 7, "prompt": prompt, "out": "a.png"}, 576, 1024, "40.1")
@@ -407,7 +407,38 @@ def test_movie_bars_are_trimmed_but_a_night_sky_is_not(tmp_path):
     for path, bottom in ((bars, 340), (sky, 360)):
         img = Image.new("RGB", (640, 360), (0, 0, 0))
         ImageDraw.Draw(img).rectangle((0, 20, 640, bottom - 1), fill=(200, 90, 40))
+        for y in range(20, 140) if path == sky else ():  # a night sky brightens gradually toward the horizon
+            ImageDraw.Draw(img).line((0, y, 640, y), fill=(y - 20, y - 20, y - 20))
         img.save(path)
     assert writing.trim_bars(bars) and not writing.trim_bars(sky)
+    lopsided = tmp_path / "lopsided.png"  # FLUX's bars aren't always the same height, or on both edges
+    img = Image.new("RGB", (640, 360), (2, 2, 2))
+    ImageDraw.Draw(img).rectangle((0, 26, 640, 360), fill=(200, 90, 40))
+    img.save(lopsided)
+    assert writing.trim_bars(lopsided) and Image.open(lopsided).getpixel((320, 0))[0] > 150
     fixed = Image.open(bars)
     assert fixed.size == (640, 360) and fixed.getpixel((320, 0))[0] > 150 and fixed.getpixel((320, 359))[0] > 150
+
+
+def test_a_picture_drawn_small_on_a_white_page_is_drawn_again(monkeypatch, tmp_path):
+    from studio.media import writing
+
+    page, snow = tmp_path / "page.png", tmp_path / "snow.png"
+    img = Image.new("RGB", (640, 360), "white")
+    img.paste((20, 30, 80), (30, 60, 610, 300))
+    img.save(page)
+    img = Image.new("RGB", (640, 360), "white")  # a snowy field under a dark sky is a real scene
+    img.paste((20, 30, 80), (0, 0, 640, 180))
+    img.save(snow)
+    monkeypatch.setattr(writing, "find", lambda ps: {p: [] for p in ps})
+    asked = []
+
+    def redraw(pictures):
+        asked.extend(pictures)
+        tries = {p: p.with_name(f"{p.stem}-again.png") for p in pictures}
+        for t in tries.values():
+            Image.new("RGB", (640, 360), "navy").save(t)
+        return tries
+
+    assert writing.clean([page, snow], redraw)["redrawn"] == 1
+    assert asked == [page] and Image.open(page).getpixel((5, 5)) == (0, 0, 128)

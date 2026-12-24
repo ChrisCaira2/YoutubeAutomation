@@ -60,6 +60,7 @@ def test_its_prompts_carry_the_handoff_and_nothing_about_sports():
     brief, script, shorts, topics = out.split("\n=====\n")
     assert "6 to 8 minutes" in brief and "peer-reviewed" in brief
     assert "900 to 1,200 words" in script and "source_ref null" in script
+    assert "never mention, tease or lead into another video" in script and "only tease a next episode" not in script
     assert "Write 2 YouTube Shorts" in shorts and "30 to 60 seconds" in shorts
     assert "Curiosity gap" in topics and "What if it never stopped raining?" in topics
     for word in ("Imhoff", "Professor Sportington", "athletes", "league records", "Olympic", "sports moment"):
@@ -100,17 +101,65 @@ def test_an_older_database_gains_the_scores_column(tmp_path):
 
 
 @pytest.mark.parametrize("camera", cinema.CAMERAS)
-@pytest.mark.parametrize("close", [False, True])
-@pytest.mark.parametrize("focus", list(cinema.FOCUS))
-def test_the_camera_never_sees_past_the_picture_or_jumps(camera, close, focus):
-    before = None
-    for step in range(0, 20 * 30):
-        zoom, x, y = cinema.view(camera, step / 30, close, focus)
+@pytest.mark.parametrize("seconds,hinge", [(2.0, None), (6.0, None), (18.0, 8.0)])
+@pytest.mark.parametrize("target", [(0.5, 0.48), (0.02, 0.05), (0.95, 0.9)])
+def test_the_camera_glides_inside_the_picture_without_a_jolt(camera, seconds, hinge, target):
+    points = cinema.path(camera, seconds, target, big=True, hinge=hinge)
+    seen = [cinema.view(points, step / 30) for step in range(int(seconds * 30) + 15)]  # and on through the next dissolve
+    for zoom, x, y in seen:
         half = 0.5 / zoom
         assert half - 1e-9 <= x <= 1 - half + 1e-9 and half - 1e-9 <= y <= 1 - half + 1e-9
-        if before:
-            assert max(abs(a - b) for a, b in zip(before, (zoom, x, y))) < 0.002
-        before = (zoom, x, y)
+    assert max(z for z, _, _ in seen[:int(seconds * 30)]) <= cinema.CLOSEST + 1e-6
+    steps = [[b - a for a, b in zip(p, q)] for p, q in zip(seen, seen[1:])]
+    for way in ([s[1] for s in steps], [s[2] for s in steps]):
+        assert -min(0, sum(w for w in way if w < 0)) < 0.02 or sum(w for w in way if w > 0) < 0.02  # it never doubles back
+    assert max(abs(s) for step in steps for s in step) < 0.005  # no jumps
+    assert max(abs(b - a) for p, q in zip(steps, steps[1:]) for a, b in zip(p, q)) < 0.0012  # and no sudden change of speed
+
+
+def shot_frame(picture, start, duration, say, close=False, focus="center", camera="push_in", **extra):
+    return {"beat_id": "b", "mode": "shot", "motion": "animate", "start": start, "duration": duration,
+            "spec": {"say": say, "picture": picture, "camera": camera, "close": close, "focus": focus, **extra}}
+
+
+def test_one_picture_gets_one_unbroken_move_and_scenes_melt_together(monkeypatch):
+    monkeypatch.setattr(cinema, "find_focus", lambda pictures: {"a": [(0.2, 0.4), (0.8, 0.4)]})
+    made = cinema.choreograph([
+        shot_frame("a", 0.0, 4.0, "The city sleeps"), shot_frame("a", 4.0, 5.0, "and one window glows", close=True, focus="right"),
+        shot_frame("b", 9.0, 4.0, "Someone is awake"), shot_frame("c", 13.0, 4.0, "But nobody knows why")])
+    first, second, third, fourth = [f["spec"]["plan"] for f in made]
+    assert first["points"] == second["points"] and second["offset"] == 4.0 and "from" not in second  # no jump to a tighter crop
+    assert cinema.view(first["points"], 9.0)[1] > 0.55  # it heads for the face on the side the storyboard named
+    assert third["from"]["picture"] == "a" and third["from"]["over"] == cinema.DISSOLVE
+    assert "from" not in fourth  # the story turns, so it cuts
+
+
+def test_text_arrives_with_the_voice_and_a_figure_sits_on_its_own_side(monkeypatch):
+    monkeypatch.setattr(cinema, "find_focus", lambda pictures: {})
+    words = [{"word": w, "start": i * 0.5, "end": i * 0.5 + 0.4} for i, w in enumerate("parents of small children at home get about 3.2 hours of it".split())]
+    made = cinema.choreograph([shot_frame("a", 0.0, 8.0, "x", close=True, focus="right", caption="3.2 HOURS OF LEISURE")], words)
+    text = made[0]["spec"]["plan"]["texts"][0]
+    assert text["kind"] == "figure" and text["side"] == "right" and text["start"] == 3.8  # the number is said at 4.0
+    late = cinema.choreograph([shot_frame("a", 0.0, 4.4, "x", caption="3.2 HOURS OF LEISURE")], words)[0]["spec"]["plan"]["texts"][0]
+    assert late["end"] - late["start"] >= cinema.MIN_TEXT_SECONDS - 1e-6  # said at the very end, but still up long enough to read
+
+
+def test_the_three_kinds_of_text():
+    kinds = {"4 AM": "marker", "DAY 3": "marker", "THE FIRST NIGHT": "marker", "END OF YEAR ONE": "marker", "A GENERATION LATER": "marker",
+             "8 EXTRA HOURS": "figure", "32% MORE ENERGY": "figure", "$1,200 A MONTH": "figure",
+             "2 AM. IT'S WORK.": "line", "SLEEP IS A LIMIT": "line", "DARK AT 11": "line"}
+    assert {k: cinema.kind_of(k) for k in kinds} == kinds
+    assert [cinema.counted("4.5", s) for s in (0, 0.5, 1)] == ["0.0", "2.2", "4.5"] and cinema.counted("1,200", 0.9) == "1,080"
+
+
+@pytest.mark.parametrize("size", [(960, 540), (540, 960)])
+@pytest.mark.parametrize("text", ["A GENERATION LATER", "100,000 PEOPLE EVERY SINGLE DAY", "NOBODY EVER UNDERSTANDS EXTRAORDINARY INTERNATIONALIZATION"])
+def test_text_is_never_cut_off(size, text):
+    for side in ("left", "right"):
+        layer = cinema.text_layer(text, cinema.kind_of(text), size, side, 60)
+        solid = layer.crop((0, 0, *size)).convert("RGBA")
+        cream = [(i % size[0], i // size[0]) for i, p in enumerate(solid.getdata()) if p[3] > 240 and p[0] > 240 and p[2] > 200]
+        assert cream and min(x for x, _ in cream) > size[0] * 0.03 and max(x for x, _ in cream) < size[0] * 0.97 and max(y for _, y in cream) < size[1] * 0.97
 
 
 def test_a_shot_moves_and_draws_in_both_shapes(tmp_path):
@@ -281,3 +330,82 @@ def test_the_image_model_counts_only_with_its_weights(tmp_path, monkeypatch):
     for part in ("transformer", "text_encoder", "text_encoder_2", "vae"):
         (tmp_path / part / "0.safetensors").touch()
     assert sketch.installed()
+
+
+def test_the_studio_accepts_every_look_it_can_draw():
+    from studio import artifacts
+    from studio.media import produce, scene_writer, visuals  # noqa: F401 (produce registers the layouts)
+    allowed = set(artifacts.validator("storyboard").schema["properties"]["frames"]["items"]["properties"]["mode"]["enum"])
+    assert "shot" in allowed and set(visuals.RENDERERS) <= allowed
+
+
+def test_a_storyboard_already_paid_for_is_picked_up_once():
+    out = inside("""
+        import asyncio, json, os, pathlib, tempfile, time
+        from studio import artifacts
+        from studio.agents import studio as s
+        from studio.db import DB
+        from studio.events import EventBus
+        folder = pathlib.Path(tempfile.mkdtemp()); raw = folder / "shots.txt"
+        class Claude:
+            def latest_raw(self, *a): return raw if raw.exists() else None
+            async def structured(self, **k): raise RuntimeError("paid")
+        db = DB(":memory:")
+        db.run("INSERT INTO topics (id, series, title) VALUES (1, 'Earth', 'T')")
+        db.run("INSERT INTO jobs (id, topic_id, title, format, series, stage, created_at, updated_at) VALUES (1, 1, 'T', 'long', 'Earth', 'qa_script', 'x', 'x')")
+        beats = [{"id": f"b{i}", "narration": "The city keeps going all night long and nobody goes home.", "on_screen_text": "x", "visual_intent": "a city", "retention_purpose": "hook", "source_ref": None} for i in range(3)]
+        artifacts.validate = lambda *a: None
+        artifacts.save(db, 1, "script", {"format": "long", "beats": beats}, "script"); artifacts.save(db, 1, "brief", {"facts": []}, "research")
+        s.MEDIA_DIR = folder; s.sketch.draw_pictures = lambda *a: 0; s.produce.draw_storyboard = lambda *a: None
+        class R: task = "t"; produces = "storyboard"
+        agent = s.StudioAgent(lambda: {}, Claude(), db, EventBus(db))
+        async def go():
+            try: return (await agent.run(db.get_job(1), R)).artifacts["storyboard"]
+            except RuntimeError as e: return str(e)
+        print(asyncio.run(go()))
+        n = len(s.scene_writer.plan({"format": "long", "beats": beats}, "T")["frames"])
+        scene = "a tiny night city with warm lit windows and empty blue streets, one delivery cart crossing a bridge"
+        time.sleep(1.1)
+        raw.write_text(json.dumps({"shots": [{"id": f"s{i:03}", "kind": "picture", "scene": scene, "camera": "rise", "focus": "center", "caption": ""} for i in range(1, n + 1)]}))
+        board = asyncio.run(go()); print({f["spec"]["camera"] for f in board["frames"]})
+        time.sleep(1.1); artifacts.save(db, 1, "storyboard", board, "studio")
+        print(asyncio.run(go()))
+    """).splitlines()
+    assert out == ["paid", "{'rise'}", "paid"]
+
+
+def test_a_video_ends_on_its_own_payoff_not_on_the_next_video():
+    """The owner, 2026-12-22: no lead-up to the next video at the end of one."""
+    run = inside("from studio.config import RECIPE; print(RECIPE['teases_next'], '|', RECIPE['bridge'], '|', RECIPE['shape'])")
+    assert run.startswith("False") and "bridge to another" not in run and "no lead-in to another video" in run and "Never lead into" in run
+
+
+def test_lessons_from_redrawn_pictures_reach_every_scene_and_thumbnail():
+    inside("""
+        import asyncio
+        from types import SimpleNamespace
+        from studio.agents import live
+        from studio.media import scene_writer
+        rules = scene_writer.lessons()
+        assert "shot out of them" not in rules and "(Why" not in rules  # the reasons stay in the file
+        assert "protected emblem" not in rules and rules.count("\\n- ") >= 8
+        assert rules in live.cinematic_options()
+        sent = {}
+        class Claude:
+            async def structured(self, **k):
+                sent.update(k)
+                return SimpleNamespace(data={"shots": []}, cost_usd=0.0)
+        script = {"format": "long", "beats": [{"id": "b1", "narration": "The city keeps going.", "visual_intent": "a city"}]}
+        board = {"frames": [{"beat_id": "b1", "duration": 5.0, "spec": {"say": "The city keeps going."}}]}
+        asyncio.run(scene_writer.write(Claude(), {}, {}, script, {}, board, "T"))
+        assert sent["system"].endswith(rules)
+        assert scene_writer.reword("a child in green dinosaur pajamas marches out") == "a child in green pajamas with a soft dinosaur hood pushed back, their human face and hair fully visible marches out"
+        assert "short dark hair" in scene_writer.reword("a nurse in scrubs at left")
+    """)
+
+
+def test_the_whole_key_phrase_is_orange_on_a_thumbnail():
+    from studio.media import thumbnails
+    assert thumbnails.accented("4 AM. EVERYONE'S UP".split(), "4 am") == {0, 1}
+    assert thumbnails.accented("WHO OWNS 3 AM?".split(), "3 AM") == {2, 3}
+    assert thumbnails.accented("YOUR BODY STILL KNOWS".split(), "STILL") == {2} and thumbnails.accented(["GONE", "AGAIN"], "8") == {1}

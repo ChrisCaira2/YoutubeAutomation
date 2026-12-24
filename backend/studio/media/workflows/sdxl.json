@@ -1,0 +1,10 @@
+{
+  "model": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "sd_xl_base_1.0.safetensors"}},
+  "prompt": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["model", 1]}},
+  "avoid": {"class_type": "CLIPTextEncode", "inputs": {"text": "text, letters, writing, logo, watermark, signature, border, frame, caption, blurry, deformed hands, extra limbs, duplicate", "clip": ["model", 1]}},
+  "canvas": {"class_type": "EmptyLatentImage", "inputs": {"width": 1344, "height": 768, "batch_size": 1}},
+  "draw": {"class_type": "KSampler", "inputs": {"seed": 0, "steps": 25, "cfg": 6.0, "sampler_name": "dpmpp_2m", "scheduler": "karras", "denoise": 1.0,
+           "model": ["model", 0], "positive": ["prompt", 0], "negative": ["avoid", 0], "latent_image": ["canvas", 0]}},
+  "decode": {"class_type": "VAEDecode", "inputs": {"samples": ["draw", 0], "vae": ["model", 2]}},
+  "save": {"class_type": "SaveImage", "inputs": {"images": ["decode", 0], "filename_prefix": "studio"}}
+}

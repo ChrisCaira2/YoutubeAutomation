@@ -1,9 +1,11 @@
 """The real Studio agent. Claude designs the slides; voice, captions, drawing and assembly are free and local."""
 import asyncio
+import json
 import re
+from datetime import datetime, timezone
 
 from .. import artifacts
-from ..config import MEDIA_DIR, PICTURE_LED, PROFESSOR_INTRO, VISUAL_STYLE
+from ..config import MEDIA_DIR, PICTURE, PICTURE_LED, PROFESSOR_INTRO, VISUAL_STYLE
 from ..media import cartoon, footage, motion, photos, produce, scene_writer, sketch, sketch_writer, slide_writer, storyboard, themes, visuals
 from ..pipeline import Route
 from .base import Agent, Outcome
@@ -49,19 +51,25 @@ class StudioAgent(Agent):
         return Outcome(artifacts={"storyboard": board})
 
     async def _sketches(self, job: dict, route: Route, script: dict, brief: dict) -> Outcome:
-        """The picture-led looks (sketch and cinematic): Claude describes a picture for every few seconds, then FLUX draws them here for free."""
+        """The picture-led looks (sketch and cinematic): Claude describes a picture for every few seconds, then the picture model draws them here for free."""
         folder = self.folder(job["id"])
         writer = scene_writer if VISUAL_STYLE == "cinematic" else sketch_writer
         board = writer.plan(script, job["title"])
         self.begin(job, route.task, len(board["frames"]) + 2)
-        board, rejected, cost = await writer.write(self.claude, job, self.settings_fn(), script, brief, board, job["title"], self.name)
+        paid = self._paid_shots(job, board) if writer is scene_writer else None
+        if paid:
+            (board, rejected), cost = scene_writer.apply(script, brief, board, paid), 0.0
+            self.bus.emit(self.name, "progress", "Picking up the storyboard already paid for. Cost: $0.", job["id"])
+        else:
+            board, rejected, cost = await writer.write(self.claude, job, self.settings_fn(), script, brief, board, job["title"], self.name)
+        artifacts.validate("storyboard", board)  # a frame the studio can't accept stops here, not after half an hour of drawing
         board = motion.plan(sketch.attach_pictures(board, folder, script["format"]))
         to_draw = len(sketch.missing(board))
-        self.bus.emit(self.name, "progress", f"Claude described {len(board['frames'])} frames (${cost:.3f}); {to_draw} pictures to draw, about {to_draw * 40 // 60} minutes."
+        self.bus.emit(self.name, "progress", f"Claude described {len(board['frames'])} frames (${cost:.3f}); {to_draw} pictures to draw, about {to_draw * PICTURE.seconds // 60} minutes."
                       + (f" {len(rejected)} descriptions named a real person or brand, or were too thin, and were replaced." if rejected else ""),
                       job["id"], details={"rejected": rejected}, severity="warn" if rejected else "info")
         self._steps_total = to_draw + 2
-        self._tick(job, "Drawing the pictures with FLUX on this Mac")
+        self._tick(job, f"Drawing the pictures with {PICTURE.name} on this Mac")
         loop = asyncio.get_running_loop()
 
         def drew(message: str) -> None:  # every picture moves the bar; the activity log hears about every tenth
@@ -83,6 +91,22 @@ class StudioAgent(Agent):
         self._steps_done, self.progress = self._steps_total, 1.0
         self.push()
         return Outcome(artifacts={"storyboard": board})
+
+    def _paid_shots(self, job: dict, board: dict) -> list[dict] | None:
+        """Claude's shots from a try that stopped before its storyboard was saved, so a restart never pays for them twice."""
+        raw = self.claude.latest_raw(job["id"], "shots")
+        if not raw:
+            return None
+        made = datetime.fromtimestamp(raw.stat().st_mtime, timezone.utc)
+        newer = self.db.one("SELECT MAX(created_at) AS at FROM artifacts WHERE job_id = ? AND kind IN ('script', 'storyboard')", (job["id"],))["at"]
+        if newer and made <= datetime.fromisoformat(newer):
+            return None  # it belongs to an older script, or its storyboard was finished and this is a fresh one
+        try:
+            shots = json.loads(raw.read_text())["shots"]
+        except (ValueError, KeyError, TypeError):
+            return None
+        wanted = [f"s{i:03}" for i in range(1, len(board["frames"]) + 1)]
+        return shots if [s.get("id") for s in shots] == wanted else None
 
     def _with_intro(self, board: dict, script: dict, job: dict) -> dict:
         """Every long-form video opens with the Professor's welcome: the owner's call, 2026-11-07."""

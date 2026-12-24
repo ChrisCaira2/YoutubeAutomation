@@ -54,7 +54,7 @@ export default function ClipCentral() {
       )}
       scene={(
         <>
-          <Space nodes={nodes} busy={busy} color={WINGS.clips.color} hushed={tab !== "space"} onPick={(id) => setTab(id === "record" ? "live" : id === "post" ? "wins" : "review")}>
+          <Space nodes={nodes} busy={busy} color={WINGS.clips.color} hushed={tab !== "space"} away={tab !== "space"} onPick={(id) => setTab(id === "record" ? "live" : id === "post" ? "wins" : "review")}>
             <h1>GTA 6 Clips</h1>
             <p>{state.recordings.length ? `Recording ${state.recordings.length}` : busy ? "Working" : "Standing by"}</p>
           </Space>
