@@ -409,3 +409,137 @@ def test_the_whole_key_phrase_is_orange_on_a_thumbnail():
     assert thumbnails.accented("4 AM. EVERYONE'S UP".split(), "4 am") == {0, 1}
     assert thumbnails.accented("WHO OWNS 3 AM?".split(), "3 AM") == {2, 3}
     assert thumbnails.accented("YOUR BODY STILL KNOWS".split(), "STILL") == {2} and thumbnails.accented(["GONE", "AGAIN"], "8") == {1}
+
+
+def test_thumbnail_rules_from_the_hits_reach_the_writer():
+    """The owner, 2026-12-24: learn from extremely popular what-if thumbnails."""
+    inside("""
+        from studio.agents import live
+        from studio.media import sketch
+        sent = live.cinematic_options()
+        assert "impossible thing happening to somebody" in sent and "Never an empty room" in sent and "old bearded man" not in sent  # the reasons stay in the file
+        assert "dark space on the left" not in sent
+        item = live.CINEMATIC_PACKAGE_SCHEMA["properties"]["options"]["items"]
+        assert {"scene", "idea", "place", "labels"} <= set(item["required"]) and "idea" not in live.PACKAGE_SCHEMA["properties"]["options"]["items"]["properties"]
+        frame = {"mode": "shot", "spec": {"scene": "a man", "thumbnail": True}}
+        from pathlib import Path
+        assert "brightly lit" in sketch.attach_pictures({"frames": [frame]}, Path("x"), "long")["frames"][0]["spec"]["picture_prompt"]
+    """)
+
+
+def test_a_dark_thumbnail_is_brightened_and_words_stay_in_frame(tmp_path):
+    from PIL import Image
+    from studio.media import thumbnails
+    Image.new("RGB", (1344, 768), (60, 50, 40)).save(tmp_path / "dark.png")
+    pic = str(tmp_path / "dark.png")
+    assert thumbnails.brightness(thumbnails.lift(Image.open(pic))) >= thumbnails.MIN_BRIGHTNESS
+    bright = Image.new("RGB", (64, 36), (200, 200, 200))
+    assert thumbnails.lift(bright) is bright
+    plain = thumbnails.cinematic({"picture": pic, "headline": ""})
+    for extra in ({"place": "top"}, {"place": "left"}, {"place": "right"}, {"labels": ["AGE 80", "AGE 350", "AGE 999"]}):
+        out = thumbnails.cinematic({"picture": pic, "headline": "AWAKE 9,000 NIGHTS", "big": "9,000", **extra})
+        from PIL import ImageChops
+        box = ImageChops.difference(out, plain).getbbox()
+        assert box and box[0] > 0 and box[1] > 0 and box[2] < 1280 and box[3] < 720, (extra, box)
+
+
+def test_words_at_the_top_slide_off_a_face():
+    """The first boss thumbnail had "4 AM" touching his eyebrow (2026-12-24)."""
+    from PIL import Image, ImageDraw
+    from studio.media import thumbnails
+    img = Image.new("RGB", (1280, 720), (40, 160, 150))
+    assert thumbnails._clearest(img, 400, 200) == 440  # nothing in the way: centered
+    ImageDraw.Draw(img).ellipse((780, 60, 1100, 380), fill=(240, 190, 160))
+    assert thumbnails._clearest(img, 400, 200) + 400 + 36 <= 790
+
+
+def test_title_rules_reach_topics_and_packages_and_crowded_ideas_score_lower():
+    """The owner, 2026-12-24: save the rules about title picking for future videos."""
+    inside("""
+        import asyncio
+        from studio import api
+        from studio.agents import live
+        rules = live.title_rules()
+        assert 'Talk to "you"' in rules and "533,000" not in rules
+        assert rules in live.cinematic_options()
+        sent = {}
+        marks = {c: 9 for c in ("curiosity","demand","thumbnail","escalation","originality","research","production")}
+        class Claude:
+            async def structured(self, **k):
+                sent.update(k)
+                class R: data = {"topics": [{"title": t, "series": "Earth", "visuals": "v", "scores": marks} for t in ("Used up?", "Fresh?")]}
+                return R
+        live.crowded_titles = lambda titles: [{"title": "Used up?", "small": 20, "copies": 21, "crowded": True}]
+        sr = api.build(":memory:", mode="live", claude=Claude())
+        agent = next(a for a in sr.agents.values() if hasattr(a, "write_topics"))
+        used, fresh = asyncio.run(agent.write_topics({}))
+        assert rules in sent["prompt"]
+        assert used["scores"]["originality"] == 1 and used["scores"]["demand"] == 3 and fresh["scores"]["originality"] == 9
+    """)
+
+
+def test_research_carries_its_arithmetic_to_the_end():
+    """The 1,000-year brief stopped at ten generations and called 2,044 grandparents a ceiling; about 33 generations would be alive (2026-12-25)."""
+    run = inside("from studio.config import RECIPE; print(RECIPE['research'])")
+    assert "Carry your own arithmetic to the end of the premise" in (run if isinstance(run, str) else run.stdout)
+
+
+def test_a_recorded_line_is_never_bought_twice(tmp_path, monkeypatch):
+    """The owner asked for the fewest ElevenLabs credits (2026-12-25): a moved line, or one recorded before the switch to Turbo, is reused."""
+    import hashlib
+
+    from studio.media import produce, voice
+    bought = []
+
+    def speak(text, path, name):
+        bought.append(text)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+
+    monkeypatch.setattr(voice, "speak", speak)
+    monkeypatch.setattr(voice, "join", lambda paths, out, pauses: [(0, 1)] * len(paths))
+    assert voice.ELEVEN_MODEL == "eleven_v4_turbo"
+    line = lambda i, t: {"id": i, "narration": t}
+    old = hashlib.sha256("eleven_matilda|eleven_v4|Recorded before the switch.".encode()).hexdigest()[:12]
+    (tmp_path / "beats").mkdir()
+    (tmp_path / "beats" / f"b09-{old}.wav").write_bytes(b"x")
+    record = lambda beats: produce._record(beats, "long", tmp_path, "eleven_matilda", lambda m: None)
+    record([line("b01", "First line."), line("b02", "Second line."), line("b09", "Recorded before the switch.")])
+    record([line("b01", "Second line."), line("b02", "First line."), line("b03", "A new line.")])
+    assert bought == ["First line.", "Second line.", "A new line."]
+
+
+def test_picture_descriptions_are_detailed_and_people_keep_their_looks():
+    """18 to 40 words let the model guess: "young researchers" became children and a woman boss became a man (2026-12-25)."""
+    inside("""
+        from studio.media import scene_writer as w
+        item = w.SCHEMA["properties"]["shots"]["items"]
+        assert set(w.PARTS) <= set(item["required"]) and "cast" in w.SCHEMA["required"]
+        assert "80 to 130 words" in w.SYSTEM and "18 to 40" not in w.SYSTEM
+        boss = "a woman of about 60, slim, silver bob, burgundy suit"
+        data = {"cast": [{"tag": "[BOSS]", "looks": boss + "."}], "shots": [
+            {"id": "s001", "kind": "picture", "angle": "Wide shot from the door", "who": "[BOSS] and a man of about 50.", "action": "[boss] pours coffee. [Steam] rises.", "place": "An office kitchen", "light": "Morning sun", "camera": "rise", "focus": "center", "caption": ""},
+            {"id": "s002", "kind": "recut", "angle": "", "who": "", "action": "", "place": "", "light": "", "camera": "rise", "focus": "left", "caption": ""}]}
+        first, second = w.compose(data)
+        assert first["scene"] == f"Wide shot from the door. {boss} and a man of about 50. a woman of about 60 pours coffee. steam rises. An office kitchen. Morning sun."
+        assert second["scene"] == "" and "angle" not in first and first["camera"] == "rise"
+        old = {"shots": [{"id": "s001", "scene": "an older storyboard"}]}
+        assert w.compose(old) == old["shots"]
+        assert {"Dutch", "Sweden"} <= w.PLACES and "Yale" not in w.PLACES
+    """)
+
+
+def test_thumbnail_tags_never_cover_heads(tmp_path):
+    """"AGE 60" and "AGE 970" once sat on top of both heads (2026-12-25)."""
+    from PIL import Image, ImageDraw
+
+    from studio.media import thumbnails
+
+    navy = lambda img, top: sum(1 for x in range(0, 1280, 4) if img.getpixel((x, top)) == thumbnails.NAVY_BOTTOM)  # noqa: E731
+    for head, high in ((40, False), (260, True)):
+        picture = Image.new("RGB", (1344, 768), (90, 210, 190))
+        for x in (300, 900):
+            ImageDraw.Draw(picture).ellipse((x, head, x + 200, head + 260), fill=(240, 170, 140))
+        picture.save(tmp_path / "p.png")
+        img = thumbnails.cinematic({"labels": ["AGE 60", "AGE 970"], "picture": str(tmp_path / "p.png")})
+        assert (navy(img, 40) > 20) is high and (navy(img, 680) > 20) is not high

@@ -59,8 +59,11 @@ def _record(beats: list[dict], fmt: str, folder: Path, voice_name: str, progress
     paths = []
     for i, beat in enumerate(beats, 1):
         said = spoken.normalize(beat["narration"], names)  # "1962" must come out as "nineteen sixty-two"
-        tag = hashlib.sha256(f"{voice.recipe(voice_name)}|{said}".encode()).hexdigest()[:12]
-        wav = folder / "beats" / f"{beat['id']}-{tag}.wav"
+        tags = [hashlib.sha256(f"{r}|{said}".encode()).hexdigest()[:12] for r in voice.recipes(voice_name)]
+        wav = folder / "beats" / f"{beat['id']}-{tags[0]}.wav"
+        if not wav.exists():
+            # The same words may already be recorded: under another beat's number, or on an earlier model. Never pay for a line twice.
+            wav = next((f for t in tags for f in sorted((folder / "beats").glob(f"*-{t}.wav"))), wav)
         if not wav.exists():
             voice.speak(said, wav, voice_name)
         paths.append(wav)

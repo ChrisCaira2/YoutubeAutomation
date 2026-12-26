@@ -305,24 +305,43 @@ CINEMATIC_DISCLOSURE = {
 }
 # Cinematic packages also describe a picture for each thumbnail, drawn on its own, and two spare titles (five to choose from).
 CINEMATIC_PACKAGE_SCHEMA = copy.deepcopy(PACKAGE_SCHEMA)
-CINEMATIC_PACKAGE_SCHEMA["properties"]["options"]["items"]["properties"]["scene"] = {"type": "string"}
-CINEMATIC_PACKAGE_SCHEMA["properties"]["options"]["items"]["required"].append("scene")
+_OPTION = CINEMATIC_PACKAGE_SCHEMA["properties"]["options"]["items"]
+_OPTION["properties"].update(scene={"type": "string"}, idea={"enum": ["character", "contrast", "scale"]}, place={"enum": ["top", "left", "right"]},
+                             labels={"type": "array", "items": {"type": "string"}})
+_OPTION["required"] += ["scene", "idea", "place", "labels"]
 CINEMATIC_PACKAGE_SCHEMA["properties"]["alternate_titles"] = {"type": "array", "items": {"type": "string", "minLength": 1}}
 CINEMATIC_PACKAGE_SCHEMA["required"].append("alternate_titles")
 SKETCH_NOTE = f"Illustrations made with AI ({PICTURE.name}). Narration by a synthetic voice."
 CINEMATIC_OPTIONS = """- options: exactly 3, one per angle (curiosity, myth_bust, story). They must differ in promise or emotion, not be three wordings of one idea. Start from the brief's package_concepts where they're good.
-- layout: "cinematic" for all three: one full-screen picture with a few huge words over its left side.
-- headline: the thumbnail's words, 1 to 4, adding to the title rather than repeating it, like "DAY 3" or "NO ONE LEFT".
-- big: the one word of the headline that gets the accent color. small: an empty string.
-- scene: 20 to 40 words describing the thumbnail's picture, drawn just for it. One impossible, instantly readable image with a single large subject on the right half and simple dark space on the left. No real person, logo, writing, screen or sign.
+- layout: "cinematic" for all three.
+- idea: use each once. "character" is one person, very large, reacting to the impossible thing happening to them. "contrast" is two or three people or moments side by side that show the change. "scale" is a giant thing beside a small person.
+- headline: the thumbnail's words, 1 to 3, naming the exact thing or number, and adding to the title rather than repeating it.
+- big: the part of the headline that gets the accent color. small: an empty string.
+- labels: for "contrast", 2 or 3 tags of 1 or 2 words each, in order from left to right, like "AGE 80" and "AGE 999". They replace the headline on the picture. Otherwise an empty list.
+- place: where the words go. "top" when the subject is in the middle, "left" or "right" when it stands on the other side. The scene must leave that part plain. Always "top" with labels.
+- scene: 25 to 50 words describing the thumbnail's picture, drawn just for it: who, what impossible thing is happening, their expression, where they stand in the frame, and a plain bright background color. With labels, say how many people stand evenly spaced from left to right. No real person, logo, writing, screen or sign.
 - alternate_titles: 2 more titles on different shapes, so the owner has five to choose from.
 - chapters: 4 to 7, each with the beat_id where it starts (the first is the first beat) and a plain title of 40 characters or fewer."""
+
+
+def title_rules() -> str:
+    """What the hits taught us about titles. Empty for a channel without its own list."""
+    from ..media import scene_writer
+    return scene_writer.lessons("title-rules.md", "Title rules, learned from the most and least watched what-if videos")
+
+
+def crowded_titles(titles: list[str]) -> list[dict]:
+    """The titles that many small channels already used and got nowhere with. A free YouTube search each; off in tests."""
+    if not RESEARCH_SCAN:
+        return []
+    from research import scan
+    return [c for c in (scan.crowding(t, log=None) for t in titles) if c and c["crowded"]]
 
 
 def cinematic_options() -> str:
     """The thumbnails follow the same learned picture rules as the video's scenes."""
     from ..media import scene_writer
-    return f"{CINEMATIC_OPTIONS}\n\n{scene_writer.lessons()}".strip()
+    return f"{CINEMATIC_OPTIONS}\n\n{title_rules()}\n\n{scene_writer.lessons('thumbnail-rules.md', 'Rules for thumbnails, learned from the most and least watched what-if videos')}\n\n{scene_writer.lessons()}".strip()
 
 MAX_TITLE = 100
 MAX_DESCRIPTION = 5000
@@ -508,7 +527,9 @@ Then:
 - hooks: 5 candidate opening lines of different types (myth-bust, surprising number, story teaser, open question, counterintuitive claim). Each must be provable by the facts. Learn from how the winning openings above start (how fast they reach a number, a question or stakes), but never copy one.
 - look: {look}
 - pronunciations: for every person or place name that a text-to-speech voice could get wrong, the name and a respelling that says it the way the person is really known, using plain letters with no hyphens (Gehrig is "Gairig", Koenig is "Kaynig"). Use an empty list if there are none.
-- package_concepts: 3 meaningfully different title + thumbnail ideas. Titles of 100 characters or fewer, honest about the payoff. Build at least two on the shape of a winning title above, with its slots filled for this {RECIPE['subject']} (for example "The Biggest Upset in NHL History" is "The Biggest [Upset] in [League] History"); never copy a title. Thumbnails follow the channel rule: {RECIPE['thumbnail_rule']}."""
+- package_concepts: 3 meaningfully different title + thumbnail ideas. Titles of 100 characters or fewer, honest about the payoff. Build at least two on the shape of a winning title above, with its slots filled for this {RECIPE['subject']} (for example "The Biggest Upset in NHL History" is "The Biggest [Upset] in [League] History"); never copy a title. Thumbnails follow the channel rule: {RECIPE['thumbnail_rule']}.
+
+{title_rules()}""".strip()
         schema = _schema("brief")
         schema["required"] = [*schema["required"], "look", "pronunciations"]  # new briefs must have them; older ones stay valid without
         result = await self.claude.structured(
@@ -542,14 +563,23 @@ For each idea:
 - visuals: two or three striking scenes, in under 20 words.
 - scores: 0 to 10 for each criterion. Be a harsh judge, and use the whole scale: most ideas have a real weakness.
 {chr(10).join(f"  - {key}: {label}" for key, label, _ in CRITERIA)}
-Aim for ideas you would honestly score 8 or more on most of them."""
+Aim for ideas you would honestly score 8 or more on most of them.
+
+{title_rules()}""".strip()
         result = await self.claude.structured(
             agent=self.name, job={"id": 0, "title": "New topics"}, settings=self.settings_fn(), prompt=prompt,
             system=f"You find video ideas for {CHANNEL_NAME}, {PITCH}.\n\nChannel strategy:\n{_strategy()}",
             schema=TOPICS_SCHEMA, reserve_usd=RESERVE["topics"], effort="medium", max_tokens=8000, kind="topics",
         )
         known = {t.lower() for t in have}
-        return [{**t, "scores": clean_scores(t["scores"])} for t in result.data["topics"][:TOPICS_WANTED] if t["title"].strip().lower() not in known]
+        fresh = [{**t, "scores": clean_scores(t["scores"])} for t in result.data["topics"][:TOPICS_WANTED] if t["title"].strip().lower() not in known]
+        self.task = "Checking which titles are already crowded"
+        self.push()
+        crowded = {c["title"] for c in await asyncio.to_thread(crowded_titles, [t["title"] for t in fresh])}
+        for t in fresh:
+            if t["title"] in crowded:  # many small channels tried it and got nowhere: it isn't fresh, and its demand isn't there for a small channel
+                t["scores"].update(originality=min(t["scores"]["originality"], 1), demand=min(t["scores"]["demand"], 3))
+        return fresh
 
     # Script -----------------------------------------------------------------------
 
@@ -895,6 +925,9 @@ Keep your planning short.{revision}"""
         summary = f"Package ready: {len(chosen)} option(s), {len(chapters)} chapters (${result.cost_usd:.2f})."
         if to_check:
             summary += " Figures not in the brief or script, check them: " + ", ".join(to_check) + "."
+        crowded = await asyncio.to_thread(crowded_titles, [o["title"] for o in package["options"]] + package.get("alternate_titles", [])) if cinematic else []
+        if crowded:
+            summary += " Crowded titles, pick another: " + "; ".join(f"“{c['title']}” ({c['small']} small channels got nowhere with it)" for c in crowded) + "."
         self.mark(job, summary, 3)
         return Outcome(artifacts={"package": package}, note=summary)
 
@@ -903,7 +936,7 @@ Keep your planning short.{revision}"""
         from ..media import scene_writer, sketch, sketch_writer
 
         names = sketch_writer.names_in(script, brief) - scene_writer.PLACES
-        frames = [{"mode": "shot", "spec": {"scene": scene_writer.reword(o["scene"])}} if not sketch_writer.scene_problem(o["scene"], names) else {"mode": "none", "spec": {}} for o in options]
+        frames = [{"mode": "shot", "spec": {"scene": scene_writer.reword(o["scene"]), "thumbnail": True}} if not sketch_writer.scene_problem(o["scene"], names) else {"mode": "none", "spec": {}} for o in options]
         board = sketch.attach_pictures({"frames": frames}, folder, "long")
         if sketch.available():
             sketch.draw_pictures(board, "long", folder)

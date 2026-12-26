@@ -102,7 +102,7 @@ class StudioAgent(Agent):
         if newer and made <= datetime.fromisoformat(newer):
             return None  # it belongs to an older script, or its storyboard was finished and this is a fresh one
         try:
-            shots = json.loads(raw.read_text())["shots"]
+            shots = scene_writer.compose(json.loads(raw.read_text()))
         except (ValueError, KeyError, TypeError):
             return None
         wanted = [f"s{i:03}" for i in range(1, len(board["frames"]) + 1)]

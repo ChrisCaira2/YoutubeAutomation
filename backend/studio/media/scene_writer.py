@@ -11,24 +11,35 @@ from ..llm import MODEL_FAST, Claude
 from . import cinema, motion, storyboard
 from .sketch_writer import caption_ok, names_in, scene_problem
 
-RESERVE_USD = 0.55
+RESERVE_USD = 0.80
 SEGMENT_SECONDS = {"long": 5.5, "short": 3.0}
 MAX_PICTURES = {"long": 48, "short": 14}  # 40 plus the handoff's 8 spare
 MAX_RECUTS = 2  # one picture is never more than three shots in a row
 MIN_SHOT_SECONDS = 1.5  # anything shorter keeps the shot before it running
 # Worlds and big regions are fine to name; cities and people aren't, since FLUX writes them as signs or faces.
 PLACES = {"Earth", "Moon", "Sun", "Mars", "Venus", "Mercury", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto", "Milky", "Way", "Africa", "Antarctica", "Asia", "Europe",
-          "America", "Australia", "Arctic", "Antarctic", "Atlantic", "Pacific", "Indian", "Ocean", "Sahara", "Amazon", "Himalayas", "Alps", "Mediterranean", "North", "South", "Pole"}
+          "America", "Australia", "Arctic", "Antarctic", "Atlantic", "Pacific", "Indian", "Ocean", "Sahara", "Amazon", "Himalayas", "Alps", "Mediterranean", "North", "South", "Pole",
+          # Countries set the scene ("a Dutch riverbank in 1650"), so they pass; a blocked word would throw the whole picture away.
+          "Dutch", "Netherlands", "Sweden", "Swedish", "Nordic", "Norway", "Norwegian", "Denmark", "Danish", "Finland", "Finnish", "Italy", "Italian", "France", "French", "Spain",
+          "Spanish", "Germany", "German", "Britain", "British", "England", "English", "Greece", "Greek", "Roman", "Egypt", "Egyptian", "Japan", "Japanese", "China", "Chinese",
+          "India", "Mexico", "Mexican", "Brazil", "Brazilian", "Canada", "Canadian", "American", "African", "European", "Asian"}
 FALLBACK_SCENE = "a tiny detailed planet floating in deep blue space, half in warm orange sunlight, thin clouds curling over dark oceans"
 
+# A description is filled in part by part, so none can be left out: 18 to 40 loose words left the ages, the faces and the places to chance,
+# and 10 of the first 40 pictures of the 1,000-year video had to be redrawn (the owner's call, 2026-12-25).
+PARTS = ("angle", "who", "action", "place", "light")
+
 SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": ["shots"],
-    "properties": {"shots": {"type": "array", "items": {
-        "type": "object", "additionalProperties": False, "required": ["id", "kind", "scene", "camera", "focus", "caption"],
+    "type": "object", "additionalProperties": False, "required": ["cast", "shots"],
+    "properties": {"cast": {"type": "array", "items": {
+        "type": "object", "additionalProperties": False, "required": ["tag", "looks"],
+        "properties": {"tag": {"type": "string"}, "looks": {"type": "string"}},
+    }}, "shots": {"type": "array", "items": {
+        "type": "object", "additionalProperties": False, "required": ["id", "kind", *PARTS, "camera", "focus", "caption"],
         "properties": {
             "id": {"type": "string"},
             "kind": {"type": "string", "enum": ["picture", "recut"]},
-            "scene": {"type": "string"},
+            **{part: {"type": "string"} for part in PARTS},
             "camera": {"type": "string", "enum": list(cinema.CAMERAS)},
             "focus": {"type": "string", "enum": list(cinema.FOCUS)},
             "caption": {"type": "string"},
@@ -40,7 +51,13 @@ SYSTEM = f"""You are the storyboard artist for {CHANNEL_NAME}, {PITCH}. Every fe
 
 For each narration segment:
 - kind: "picture" for a new picture. "recut" stays on the previous picture while the camera keeps gliding, in one unbroken move, toward the detail this segment is about. Never more than {MAX_RECUTS} recuts in a row, and never the first shot.
-- scene: 18 to 40 words for a picture, in this order: the subject and what is physically happening, the environment and its scale, one or two details that show the science, then the camera angle. Mostly wide angles, with one clear focal point and open space around it. One moment, readable at a glance. An empty string for a recut.
+- A picture is described in five parts, 80 to 130 words together. The image model knows nothing you don't write down: it can't hear the narration and has never seen the other pictures. Whatever you leave out, it guesses. Plain sentences, one moment, one clear focal point. All five are empty strings for a recut.
+  - angle: how far away and from where, and what fills the front, middle and back of the frame. Mostly wide angles.
+  - who: everybody who matters, one by one. Woman or man, age in numbers, build, hair, face, each piece of clothing with its color, and the look on their face. For a crowd: how many, how they differ, and how far they reach. For no people: the main object, its size, color, material and condition.
+  - action: what each one is doing right now, with which hand, what they hold, who they look at, and who stands left, right, in front and behind. Say plainly the one thing a viewer must notice.
+  - place: indoors or outdoors, the country and time when it matters, and three to five particular objects with where each one is.
+  - light: time of day, weather, and where the light comes from.
+- cast: before the shots, list everybody who appears in more than one picture, with a tag in square brackets ("[YOU]", "[MOM]", "[BOSS]") and their looks: woman or man, age in numbers, build, hair, face and clothes, in 20 to 35 words. In the parts, write only the tag; the full looks are put in its place. When somebody has aged, give the older self a tag of their own.
 - Science on screen matches the script: never add an effect, creature or machine it doesn't describe.
 - camera: the move for the whole time a picture is up, so it matters most on a new picture. push_in toward a detail or realization, pull_out to reveal scale, pan_left or pan_right along a place, rise or fall along something tall. Don't use the same move on three pictures in a row.
 - focus: for a recut, which side of the picture to move in on, where the interesting detail is. "center" for a picture.
@@ -49,7 +66,7 @@ For each narration segment:
 Rules for every scene:
 - Show the consequence itself, physically happening. Never a symbol, a chart or a metaphor.
 - Vary the scale from shot to shot: a planet, a skyline, a street, a kitchen, a hand. Never two similar scenes in a row.
-- Keep recurring places and people consistent: describe them the same way each time they return.
+- Keep recurring places and people consistent: a person through their cast tag, a place in the same words each time it returns.
 - Never a real person, and nobody who could be recognized. Describe people by role, age and plain clothes.
 - Never a logo, brand, city name, landmark or national flag.
 - Leave out anything that carries writing: signs, screens with text, clocks, calendars, newspapers, maps with labels, book covers. The image model turns them into garbled letters.
@@ -66,17 +83,40 @@ REWORD = [
 ]
 
 
-def lessons() -> str:
+def lessons(file: str = "picture-rules.md", heading: str = "Rules learned from pictures that had to be redrawn") -> str:
     """The rules learned from pictures that had to be redrawn. Read fresh each time, so a new rule counts from the next scene on."""
-    path = STRATEGY_DIR / "picture-rules.md"
+    path = STRATEGY_DIR / file
     rules = [line.split(" (Why:")[0].strip() for line in path.read_text().splitlines() if line.startswith("- ")] if path.exists() else []
-    return "Rules learned from pictures that had to be redrawn:\n" + "\n".join(rules) if rules else ""
+    return f"{heading}:\n" + "\n".join(rules) if rules else ""
 
 
 def reword(scene: str) -> str:
     for pattern, words in REWORD:
         scene = pattern.sub(words, scene)
     return scene
+
+
+def compose(data: dict) -> list[dict]:
+    """Claude's shots with their five parts joined into one scene, and every cast tag replaced by that person's full looks."""
+    looks = {c["tag"].strip("[] ").upper(): c["looks"].strip().rstrip(".") for c in data.get("cast", [])}
+    shots = []
+    for shot in data["shots"]:
+        if "scene" in shot:  # written before the parts existed
+            shots.append(shot)
+            continue
+        scene, seen = " ".join(shot[p].strip().rstrip(".") + "." for p in PARTS if shot.get(p, "").strip()), set()
+
+        def person(match: re.Match) -> str:
+            tag = match.group(1).strip().upper()
+            if tag not in looks:
+                return match.group(1).lower()
+            if tag in seen:  # described once per picture; after that a short name keeps it readable
+                return re.split(r",| with | in ", looks[tag])[0]
+            seen.add(tag)
+            return looks[tag]
+
+        shots.append({**{k: v for k, v in shot.items() if k not in PARTS}, "scene": re.sub(r"\[([^\]]+)\]", person, scene)})
+    return shots
 
 
 def plan(script: dict, title: str) -> dict:
@@ -137,7 +177,7 @@ def apply(script: dict, brief: dict, board: dict, shots: list[dict]) -> tuple[di
 async def write(claude: Claude, job: dict, settings: dict, script: dict, brief: dict, board: dict, title: str, agent: str = "studio") -> tuple[dict, list[dict], float]:
     result = await claude.structured(
         agent=agent, job=job, settings=settings, system=f"{SYSTEM}\n\n{lessons()}".strip(), prompt=build_prompt(script, board, title), schema=SCHEMA,
-        reserve_usd=RESERVE_USD, effort="low", max_tokens=min(max(12_000, len(board["frames"]) * 240), 25_000), kind="shots", model=MODEL_FAST,
+        reserve_usd=RESERVE_USD, effort="low", max_tokens=min(max(12_000, len(board["frames"]) * 340), 40_000), kind="shots", model=MODEL_FAST,
     )
-    merged, rejected = apply(script, brief, board, result.data["shots"])
+    merged, rejected = apply(script, brief, board, compose(result.data))
     return merged, rejected, result.cost_usd

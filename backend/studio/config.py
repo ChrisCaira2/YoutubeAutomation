@@ -93,7 +93,8 @@ elif WORKSPACE == "whatif":
         "subject": "scenario",
         "long_label": "long-form video, 6 to 8 minutes, 16:9",
         "short_label": "YouTube Short, 30 to 60 seconds, 9:16",
-        "research": ("- The premise is impossible; the consequences must not be. Find the real science, history, economics and case studies that show what would follow: real "
+        "research": ("- Carry your own arithmetic to the end of the premise. Never stop at a round number (ten generations, one century) and call it a total, a ceiling or a maximum when the premise runs further. Test every total against something real, such as how many people are alive, and if it breaks, say what gives way: that is often the best part of the story.\n"
+                     "- The premise is impossible; the consequences must not be. Find the real science, history, economics and case studies that show what would follow: real "
                      "blackouts, floods, shortages, experiments, medical conditions, engineering limits.\n"
                      "- Pin down the rules in a fact or two: what the thing being changed really does today, with the numbers that show its scale.\n"
                      "- Cover several scales: one body or home, a city, the whole planet, and what lasts for years. Order the facts so the consequences escalate.\n"
@@ -102,7 +103,7 @@ elif WORKSPACE == "whatif":
         "sources": "peer-reviewed papers, government and space agencies, universities, standards bodies, museums and respected science journalism",
         "data": "Include comparable numbers that show scale: before and after, how long each effect takes, how many people or places it reaches.",
         "look": "the slide colors; this channel uses one fixed look, so set team to \"none\", primary #0B1F3A, secondary #F28C38, highlight #4FA3A5, background dark, texture plain and font din",
-        "thumbnail_rule": "one striking impossible image with a clear subject and strong contrast, plus up to 4 words; never a real person, never a logo",
+        "thumbnail_rule": "one large character with a big expression and the impossible thing happening to them, bright and simple, plus 1 to 3 words that name the exact thing; never an empty place; never a real person, never a logo",
         "long_target": "900 to 1,200 words of narration, which runs about 6 to 8 minutes",
         "long_beats": "16 to 28 beats, none longer than about 30 seconds",
         "long_seconds": (360, 480),

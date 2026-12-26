@@ -5,7 +5,7 @@ where a thumbnail is about 160 px wide, so text is short and very large.
 """
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageStat
 
 from .visuals import HEAVY, _draw_professor, font
 
@@ -221,33 +221,88 @@ def accented(words: list[str], big: str) -> set[int]:
     return {len(words) - 1} if start is None else set(range(start, start + len(wanted)))
 
 
+MIN_BRIGHTNESS = 95  # the middle what-if hit measures 102 out of 255; our first set was 46 to 59 (2026-12-24)
+ORANGE = (255, 150, 58)
+CLEAR = 0.003  # the share of outlines the top strip can hold and still count as empty wall or sky
+
+
+def brightness(img: Image.Image) -> float:
+    return ImageStat.Stat(img.convert("L").resize((160, 90))).mean[0]
+
+
+def lift(img: Image.Image) -> Image.Image:
+    """Brighten a picture that's darker than the hits. The shadows open up, the highlights don't burn out."""
+    gamma = 1.0
+    out = img
+    while brightness(out) < MIN_BRIGHTNESS and gamma > 0.5:
+        gamma -= 0.05
+        out = img.point([int(255 * (i / 255) ** gamma + 0.5) for i in range(256)] * 3)
+    return out if out is img else ImageEnhance.Color(out).enhance(1.15)  # opening the shadows washes color out a little
+
+
+def _tags(img: Image.Image, labels: list[str]) -> None:
+    """One tag per person, evenly spaced, all the same size: over their heads, or along the bottom when the heads reach the top."""
+    w, h = SIZE
+    d = ImageDraw.Draw(img)
+    room = w / len(labels)
+    size = 130
+    while size > 50 and max(d.textlength(t, font=font(HEAVY, size)) for t in labels) > room - 90:
+        size -= 4
+    f = font(HEAVY, size)
+    tall = size * 1.2
+    r, g, b = img.filter(ImageFilter.GaussianBlur(2)).filter(ImageFilter.FIND_EDGES).crop((4, 4, w - 4, int(26 + tall))).split()
+    edges = ImageChops.lighter(ImageChops.lighter(r, g), b)  # by color too: a face can be as light as the wall behind it
+    busy = sum(edges.histogram()[12:]) / (edges.width * edges.height)  # the share of the strip where something has an outline
+    y = 26 if busy < CLEAR else h - 26 - tall
+    for i, text in enumerate(labels):
+        x, half = room * (i + 0.5), d.textlength(text, font=f) / 2 + 26
+        last = i == len(labels) - 1
+        d.rounded_rectangle((x - half, y, x + half, y + tall), radius=18, fill=ORANGE if last else NAVY_BOTTOM, outline=CREAM, width=6)
+        d.text((x, y + tall / 2), text, font=f, fill=NAVY_BOTTOM if last else CREAM, anchor="mm")
+
+
+def _clearest(img: Image.Image, width: float, height: float) -> float:
+    """Where along the top the words cover the least: they slide off a face or hair onto the plain part, and stay centered when it makes no difference."""
+    w, _ = SIZE
+    edges = img.convert("L").filter(ImageFilter.GaussianBlur(2)).filter(ImageFilter.FIND_EDGES)
+    middle, room = (w - width) / 2, 36  # keep a little air around the words
+    spots = [x for x in range(40, max(int(w - width - 40), 40) + 1, 20)] + [middle]
+    cost = lambda x: ImageStat.Stat(edges.crop((int(max(x - room, 4)), 4, int(min(x + width + room, w - 4)), int(height + room)))).mean[0] + abs(x - middle) / w  # noqa: E731
+    return min(spots, key=cost)
+
+
 def cinematic(spec: dict) -> Image.Image:
-    """What If's layout: one full-screen picture, dark on the left, with a few huge words and one of them in orange."""
+    """The Unknown Variable's layout: one bright picture, and a few huge outlined words at the top or one side, or a tag over each person."""
     from .sketch import _cover
 
     w, h = SIZE
     picture = spec.get("picture")
-    img = _cover(Image.open(picture).convert("RGB"), SIZE) if picture and Path(picture).exists() else _backdrop({}, 980)
-    shade = Image.linear_gradient("L").rotate(90, expand=True).resize(SIZE).point(lambda p: int(max(p - 90, 0) / 165 * 225))  # dark at the left edge, gone past the middle
-    img.paste(NAVY_BOTTOM, (0, 0), shade)
+    img = lift(_cover(Image.open(picture).convert("RGB"), SIZE)) if picture and Path(picture).exists() else _backdrop({}, 980)
     d = ImageDraw.Draw(img)
+    labels = [short(t, 3) for t in spec.get("labels") or [] if t.strip()][:3]
+    if len(labels) > 1:
+        _tags(img, labels)
+        return img
     words = short(spec.get("headline")).split()
     if not words:
         return img
     lit = accented(words, spec.get("big") or "")
-    rows = [" ".join(row) for row in min(_lines(" ".join(words)), key=lambda option: max(len(" ".join(r)) for r in option))]
-    size = 230
-    while size > 60 and (max(d.textlength(r, font=font(HEAVY, size)) for r in rows) > w * 0.56 or size * 1.08 * len(rows) > h * 0.8):
+    place = spec.get("place") if spec.get("place") in ("top", "left", "right") else "left"
+    rows = [words] if place == "top" else min(_lines(" ".join(words)), key=lambda option: max(len(" ".join(r)) for r in option))
+    wide, tall = (0.92, 0.30) if place == "top" else (0.46, 0.8)
+    size = 250
+    while size > 60 and (max(d.textlength(" ".join(r), font=font(HEAVY, size)) for r in rows) > w * wide or size * 1.08 * len(rows) > h * tall):
         size -= 6
     f = font(HEAVY, size)
-    y = (h - size * 1.08 * len(rows)) / 2
-    place = 0
+    y = 4 if place == "top" else (h - size * 1.08 * len(rows)) / 2
+    count = 0
     for row in rows:
-        x = 48
-        for word in row.split():
-            place += 1
-            d.text((x, y), word, font=f, fill=(255, 150, 58) if place - 1 in lit else CREAM, stroke_width=max(size // 22, 4), stroke_fill=NAVY_BOTTOM)
+        across = d.textlength(" ".join(row), font=f)
+        x = {"top": _clearest(img, across, size * 1.15) if place == "top" else 0, "left": 40, "right": w - 40 - across}[place]
+        for word in row:
+            d.text((x, y), word, font=f, fill=ORANGE if count in lit else CREAM, stroke_width=max(size // 13, 8), stroke_fill=NAVY_BOTTOM)
             x += d.textlength(word + " ", font=f)
+            count += 1
         y += size * 1.08
     return img
 

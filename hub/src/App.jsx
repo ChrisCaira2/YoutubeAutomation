@@ -19,12 +19,15 @@ const CREW = [
 ];
 
 // Redrawing a finished storyboard reports its pictures only in the log, so the studio's count comes from there.
+// Rule: the log is only a backup. A first drawing logs every tenth step, so an older log line must never replace a newer live count.
 function withPictureCount(state, events) {
   const a = state?.agents.studio;
   if (a?.status !== "working") return state;
   const last = events.findLast((e) => e.agent === "studio" && e.type === "progress");
   const count = /^Drew picture (\d+) of (\d+)$/.exec(last?.message || "");
   if (!count || last.ts < a.started_at || +count[1] >= +count[2]) return state;
+  const now = /^Drawing pictures: (\d+) of (\d+)$/.exec(a.task || "");
+  if (now && +now[1] >= +count[1]) return state;
   return { ...state, agents: { ...state.agents, studio: { ...a, task: `Drawing pictures: ${count[1]} of ${count[2]}`, progress: count[1] / count[2] } } };
 }
 

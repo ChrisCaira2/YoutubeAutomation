@@ -30,6 +30,9 @@ STYLE = ("hand-drawn pencil sketch with soft watercolor wash, loose expressive i
 # The Unknown Variable's look: the template from the owner's visual handoff (2026-12-22), moved to a 3D animated film look at the owner's request (2026-12-23).
 CINEMATIC_STYLE = ("Still from a 3D animated feature film, {scene}, {framing} composition, rounded stylized 3D modeling with soft detailed materials and real depth, "
                    "deep blue, warm orange and muted teal palette, dramatic atmospheric lighting, clear focal point, clean forms, no text or logos.")
+# Thumbnails are the same 3D look, but close, bright and simple: they're seen 160 pixels wide (workspaces/whatif/thumbnail-rules.md).
+THUMBNAIL_STYLE = ("Still from a bright 3D animated feature film, {scene}, wide 16:9 composition seen from close up, rounded stylized 3D modeling with soft detailed materials and real depth, "
+                   "3D rendered skin, hair and fabric, very expressive faces with large wide-open eyes, brightly lit subject with a warm rim light, saturated colors, simple uncluttered background, no text or logos.")
 FRAMING = {"long": "wide 16:9", "short": "tall vertical 9:16"}
 # The model still writes stray letters now and then ("DORMS" on a sweatshirt in the first sample), so the contact sheet gets a look before a render.
 # The mascot stands in for the viewer: "you" in the narration. One fixed description keeps him recognizable from picture to picture.
@@ -55,7 +58,9 @@ def available() -> bool:
     return comfy.available() if PICTURE_MODEL == "sdxl" else PYTHON.exists() and installed()
 
 
-def cinematic_prompt(scene: str, fmt: str) -> str:
+def cinematic_prompt(scene: str, fmt: str, thumbnail: bool = False) -> str:
+    if thumbnail:
+        return THUMBNAIL_STYLE.format(scene=scene.strip().rstrip("."))
     return CINEMATIC_STYLE.format(scene=scene.strip().rstrip("."), framing=FRAMING[fmt])
 
 
@@ -79,7 +84,7 @@ def attach_pictures(board: dict, folder: Path, fmt: str) -> dict:
     for frame in board["frames"]:
         spec = frame.get("spec", {})
         if frame["mode"] in ("picture", "item", "shot") and spec.get("scene"):
-            prompt = cinematic_prompt(spec["scene"], fmt) if frame["mode"] == "shot" else prompt_for(spec["scene"], spec.get("mascot", False))
+            prompt = cinematic_prompt(spec["scene"], fmt, spec.get("thumbnail", False)) if frame["mode"] == "shot" else prompt_for(spec["scene"], spec.get("mascot", False))
             spec = {**spec, "picture": str(picture_path(folder, prompt, fmt)), "picture_prompt": prompt}
         frames.append({**frame, "spec": spec})
     return {**board, "frames": frames}

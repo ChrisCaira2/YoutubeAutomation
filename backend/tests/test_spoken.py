@@ -22,6 +22,8 @@ def test_ordinals():
 @pytest.mark.parametrize("written,said", [
     ("March 2, 1962.", "March second, nineteen sixty-two."),
     ("In 1962 he scored 100.", "In nineteen sixty-two he scored one hundred."),
+    ("In 1648 a Dutch water board issued a bond.", "In sixteen forty-eight a Dutch water board issued a bond."),
+    ("Someone born in 1492 or 1100.", "Someone born in fourteen ninety-two or eleven hundred."),
     ("the 1960s", "the nineteen sixties"),
     ("He made 51.1 percent.", "He made fifty-one point one percent."),
     ("87.5% that night", "eighty-seven point five percent that night"),

@@ -119,3 +119,18 @@ def test_a_refusal_stops_the_asking_and_the_library_fills_the_gap(monkeypatch, t
     monkeypatch.setattr(youtube, "captions", refuse)
     assert templates.choose([[video("x", 900_000, "A"), video("y", 900_000, "B")]]) == [] and asked == ["x"]
     assert [t["url"] for t in templates.remember(path, [{"url": "new", "views": 150_000}])] == ["new", "b", "c"]
+
+
+def test_a_title_many_small_channels_used_is_called_crowded(monkeypatch):
+    """The sleep video's first title had at least 25 near copies that got nowhere (2026-12-24)."""
+    def videos(n, title, views): return [{"id": f"{title}{i}", "title": title, "views": views} for i in range(n)]
+    found = videos(9, "What If Humans Never Needed Sleep?", 40) + videos(1, "What If We No Longer Needed Sleep?", 399_000) + videos(9, "Why cats purr", 5)
+    monkeypatch.setattr(youtube, "search", lambda *a, **k: found)
+    c = scan.crowding("What if humans never needed sleep?")
+    assert (c["copies"], c["small"], c["crowded"]) == (10, 9, True)
+    assert scan.notes({"crowd": c}).startswith("CROWDED TITLE")
+    assert not scan.crowding("What If You Got 8 Extra Hours Every Day?")["crowded"]
+    assert not scan.crowding("What if your boss never needed sleep?")["crowded"]  # a new angle isn't a copy
+    def broken(*a, **k): raise OSError("offline")
+    monkeypatch.setattr(youtube, "search", broken)
+    assert scan.crowding("What if humans never needed sleep?", log=None) is None and scan.crowd_note(None) == ""

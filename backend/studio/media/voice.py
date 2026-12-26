@@ -15,7 +15,8 @@ DEFAULT_VOICE = "am_michael"
 SPEED = 0.93  # a little under full speed: the owner's pick by ear, 2026-11-03
 LICENSE = "Kokoro-82M, Apache-2.0"
 # ElevenLabs is What If's voice, from the owner's handoff document. Stock voices only: no clone of a real person.
-ELEVEN_MODEL = "eleven_v4"
+ELEVEN_MODEL = "eleven_v4_turbo"  # the owner picked it over v4 by ear on 2026-12-25: half the listed price
+ELEVEN_BEFORE = ("eleven_v4",)  # earlier models: their recordings are kept and reused, never bought again
 ELEVEN_LICENSE = "ElevenLabs stock voice. Monetized videos need a paid ElevenLabs plan (Starter or higher)"
 ELEVEN_LIMIT = 2_000  # characters in one request, the most ElevenLabs calls reliable
 ELEVEN = {
@@ -62,6 +63,11 @@ def source(voice: str) -> tuple[str, str]:
 def recipe(voice: str) -> str:
     """What makes a recording reusable. If any of this changes, the line is recorded again."""
     return f"{voice}|{ELEVEN_MODEL}" if is_eleven(voice) else f"{voice}|{SPEED}"
+
+
+def recipes(voice: str) -> list[str]:
+    """This voice's recipe, then the older ones whose recordings still count."""
+    return [recipe(voice)] + ([f"{voice}|{m}" for m in ELEVEN_BEFORE] if is_eleven(voice) else [])
 
 
 def _eleven(text: str, path: Path, voice: str, model: str | None = None) -> float:

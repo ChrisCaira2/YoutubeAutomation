@@ -114,6 +114,37 @@ def already_made(title: str, top: int = 5, log=print) -> list[dict]:
     return _enrich(sorted(same.values(), key=lambda v: -v["views"])[:top], hooks=3)
 
 
+SMALL_VIEWS = 1000
+CROWDED = 8  # this many near copies that got nowhere means the title is used up
+
+
+def crowding(title: str, log=print) -> dict | None:
+    """How many videos already carry nearly this title, and how many of them got nowhere. None if YouTube couldn't be read.
+    "What if humans never needed sleep?" had at least 25, nearly all under 1,000 views (2026-12-24)."""
+    words = _key_words(title)
+    if not words:
+        return None
+    try:
+        found = youtube.search(title, "any")
+    except Exception as exc:
+        log and log(f"search {title!r} failed: {exc}")
+        return None
+    twins = []
+    for v in {v["id"]: v for v in found}.values():
+        theirs = _key_words(v.get("title") or "")
+        # A copy says everything our title says. "Your boss lived for 1,000 years" is a new angle on "humans lived for 1,000 years", not a copy.
+        if v.get("views") is not None and words <= theirs and len(words & theirs) / len(words | theirs) >= 0.6:
+            twins.append(v)
+    small = sum(v["views"] < SMALL_VIEWS for v in twins)
+    return {"title": title, "copies": len(twins), "small": small, "crowded": small >= CROWDED and small >= 0.6 * len(twins)}
+
+
+def crowd_note(c: dict | None) -> str:
+    if not c or not c["crowded"]:
+        return ""
+    return f"CROWDED TITLE: \"{c['title']}\" already has {c['copies']} near copies and {c['small']} of them got under {SMALL_VIEWS:,} views. Don't use it or a close wording; find a fresh angle on the idea."
+
+
 def _enrich(winners: list[dict], hooks: int) -> list[dict]:
     for n, v in enumerate(winners):
         try:
@@ -148,7 +179,7 @@ def scan(topic_queries: list[str], niche_queries: list[str], comments_from: int 
     made = already_made(topic_queries[0], log=log) if topic_queries else []
     asks = questions((topic + made + niche)[:comments_from])
     return {"date": date.today().isoformat(), "topic_queries": topic_queries, "niche_queries": niche_queries,
-            "topic": topic, "made": made, "niche": niche, "questions": asks}
+            "topic": topic, "made": made, "crowd": crowding(topic_queries[0], log=log) if topic_queries else None, "niche": niche, "questions": asks}
 
 
 def _line(v: dict) -> str:
@@ -158,9 +189,10 @@ def _line(v: dict) -> str:
 
 def notes(found: dict) -> str:
     """The scan as a short block for a prompt: a few hundred tokens."""
+    crowd = crowd_note((found or {}).get("crowd"))
     if not found or not (found.get("topic") or found.get("niche") or found.get("made")):
-        return "Not available this time (the free YouTube read found nothing or failed). Don't guess at what is working."
-    parts = []
+        return (crowd + "\n" if crowd else "") + "Not available this time (the free YouTube read found nothing or failed). Don't guess at what is working."
+    parts = [crowd] if crowd else []
     if found.get("topic"):
         parts.append("Videos on this topic that beat their own channel's normal views (ratio = views against that channel's median):")
         parts += [f"- {_line(v)}" + (f"\n  Opening, word for word: \"{v['hook'][:400]}\"" if v.get("hook") else "") for v in found["topic"]]
